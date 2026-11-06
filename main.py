@@ -10,11 +10,19 @@ import config
 # SETUP (config)
 # =====================================================================
 ev3 = EV3Brick()
-left_motor = Motor(config.LEFT_MOTOR_PORT, config.MOTOR_DIRECTION)
-right_motor = Motor(config.RIGHT_MOTOR_PORT, config.MOTOR_DIRECTION)
-robot = DriveBase(left_motor, right_motor, config.WHEEL_DIAMETER, config.AXLE_TRACK)
-robot.settings(config.STRAIGHT_SPEED, config.STRAIGHT_ACCEL, config.TURN_RATE, config.TURN_ACCEL)
-gyro = GyroSensor(config.GYRO_PORT) if config.USE_GYRO else None
+ev3.screen.print("Programa recebido!")  # aparece sempre, mesmo sem motores
+ev3.speaker.beep()
+
+# Se faltar um motor/sensor nas portas do config, não crasha: avisa no ecrã
+try:
+    left_motor = Motor(config.LEFT_MOTOR_PORT, config.MOTOR_DIRECTION)
+    right_motor = Motor(config.RIGHT_MOTOR_PORT, config.MOTOR_DIRECTION)
+    robot = DriveBase(left_motor, right_motor, config.WHEEL_DIAMETER, config.AXLE_TRACK)
+    robot.settings(config.STRAIGHT_SPEED, config.STRAIGHT_ACCEL, config.TURN_RATE, config.TURN_ACCEL)
+    gyro = GyroSensor(config.GYRO_PORT) if config.USE_GYRO else None
+    HARDWARE_OK = True
+except OSError:
+    HARDWARE_OK = False
 
 # =====================================================================
 # MOVIMENTO BÁSICO
@@ -204,4 +212,18 @@ def menu():
             break
         ev3.speaker.beep()
 
-menu()
+def no_hardware_screen():
+    """Sem motores ligados: só mostra que o código chegou ao bloco."""
+    ev3.screen.clear()
+    ev3.screen.print("Programa recebido!")
+    ev3.screen.print("Motores nao")
+    ev3.screen.print("encontrados")
+    ev3.screen.print("(ver portas config)")
+    ev3.screen.print("CENTER: sair")
+    while wait_for_button() != Button.CENTER:
+        pass
+
+if HARDWARE_OK:
+    menu()
+else:
+    no_hardware_screen()
