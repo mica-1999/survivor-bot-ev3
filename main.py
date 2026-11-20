@@ -1,18 +1,18 @@
 #!/usr/bin/env pybricks-micropython
 from pybricks.hubs import EV3Brick
-from pybricks.ev3devices import Motor, GyroSensor
+from pybricks.ev3devices import Motor, GyroSensor, ColorSensor
 from pybricks.parameters import Button, Color
 from pybricks.robotics import DriveBase
 from pybricks.tools import wait
 import config
 import os, time
 try:
-    import urandom as random      # MicroPython no EV3
+    import urandom as random      # MICROPYTHON (EV3)
 except ImportError:
-    import random                 # Python normal (PC)
+    import random                 # PYTHON NORMAL (PC)
 
 # =====================================================================
-# SETUP (config)
+# ARRANQUE
 # =====================================================================
 ev3 = EV3Brick()
 ev3.screen.clear()
@@ -26,7 +26,9 @@ except Exception:
 ev3.speaker.beep()
 wait(1500)
 
-# Se faltar um motor/sensor nas portas do config, não crasha: avisa no ecrã
+# =====================================================================
+# HARDWARE (SE FALTAR ALGO NÃO CRASHA)
+# =====================================================================
 try:
     left_motor = Motor(config.LEFT_MOTOR_PORT, config.MOTOR_DIRECTION)
     right_motor = Motor(config.RIGHT_MOTOR_PORT, config.MOTOR_DIRECTION)
@@ -37,7 +39,7 @@ try:
 except OSError:
     HARDWARE_OK = False
 
-# Navalha: à parte, para o robô andar mesmo sem ela ligada
+# NAVALHA (À PARTE: O ROBÔ ANDA MESMO SEM ELA)
 machete = None
 if config.USE_MACHETE:
     try:
@@ -46,34 +48,71 @@ if config.USE_MACHETE:
     except OSError:
         machete = None
 
+# SENSOR DE COR (SE NÃO ESTIVER LIGADO, DESLIGA O ALINHAMENTO)
+color = None
+if config.USE_COLOR_ALIGN:
+    try:
+        color = ColorSensor(config.COLOR_PORT)
+    except OSError:
+        color = None
+
 # =====================================================================
 # MOVIMENTO BÁSICO
 # =====================================================================
-def drive_squares(n=1):
-    """Avança n quadrados para a frente ou trás se negativo"""
-    robot.straight(n * config.SQUARE_SIZE)
+
+# ANDA 1 CASA USANDO A LINHA PRETA COMO REFERÊNCIA
+def drive_one_square_aligned():
+    robot.reset()
+    robot.drive(config.SEARCH_SPEED, 0)
+
+    # SE JÁ ESTIVER EM CIMA DO PRETO, SAI PRIMEIRO DA LINHA
+    while color.reflection() < config.BLACK_THRESHOLD and robot.distance() < config.SQUARE_SIZE:
+        wait(5)
+
+    # ANDA ATÉ VER A LINHA PRETA
+    while color.reflection() >= config.BLACK_THRESHOLD and robot.distance() < config.SQUARE_SIZE:
+        wait(5)
     robot.stop()
 
+    if robot.distance() < config.SQUARE_SIZE:
+        # VIU A LINHA: DAQUI ATÉ AO CENTRO DA PRÓXIMA CASA
+        robot.straight(config.SQUARE_SIZE // 2 + config.COLOR_SENSOR_OFFSET)
+    else:
+        # NÃO VIU A LINHA (SEGURANÇA): COMPLETA A CASA SÓ PELA DISTÂNCIA
+        robot.straight(config.SQUARE_SIZE - robot.distance())
+    robot.stop()
+
+# ANDA N CASAS (NEGATIVO = TRÁS). COM SENSOR DE COR, ALINHA EM CADA LINHA
+def drive_squares(n=1):
+    if color is None or n <= 0:
+        robot.straight(n * config.SQUARE_SIZE)
+        robot.stop()
+        return
+    for _ in range(n):
+        drive_one_square_aligned()
+
+# =====================================================================
+# VIRAR
+# =====================================================================
+
+# VIRA "angle" GRAUS (+ DIREITA / - ESQUERDA), COM CORREÇÃO DO GYRO
 def turn_degrees(angle):
-    """Vira em relógio ou antirelógio"""
     if not config.USE_GYRO:
         robot.turn(angle)
         robot.stop()
         return
-
-    # Com Sensor Gyro para correção de ângulos
     gyro.reset_angle(0)
     robot.turn(angle)
     robot.stop()
     
-    # Correção de angulo com o sensor (nº de correções no config)
+    # CORREÇÃO COM O GYRO (Nº DE CORREÇÕES NO CONFIG)
     for _ in range(config.GYRO_MAX_CORRECTIONS):
-        wait(300)
+        wait(300)                   
         error = angle - gyro.angle()
         if abs(error) <= config.GYRO_TOLERANCE:
             break
         robot.turn(error)
-        robot.stop()               
+        robot.stop()
 
 def turn_right():
     turn_degrees(90 - config.RIGHT_TURN_TRIM)
@@ -85,10 +124,9 @@ def turn_around():
     turn_degrees(180 - 2 * config.RIGHT_TURN_TRIM)
 
 # =====================================================================
-# NAVALHA (ataque)
+# NAVALHA (ATAQUE)
 # =====================================================================
 def machete_attack():
-    """Ataque com a navalha: MACHETE_HITS golpes seguidos."""
     if machete is None:
         ev3.screen.clear()
         ev3.screen.print("Navalha nao")
@@ -97,38 +135,38 @@ def machete_attack():
         wait(1500)
         return
     for _ in range(config.MACHETE_HITS):
-        machete.run_target(config.MACHETE_SPEED, config.MACHETE_ANGLE)   # desce
-        ev3.speaker.beep(1000, 30)                                       # boom
-        machete.run_target(config.MACHETE_SPEED, 0)                      # sobe
+        machete.run_target(config.MACHETE_SPEED, config.MACHETE_ANGLE)   # DESCE
+        ev3.speaker.beep(1000, 30)                                       # BOOM
+        machete.run_target(config.MACHETE_SPEED, 0)                      # SOBE
 
 # =====================================================================
-# MUNDO DO JOGO (zombies, peças, bala)
+# MUNDO DO JOGO (ZOMBIES, PEÇAS, BALA)
 # =====================================================================
+
+# LANÇA 2 DADOS -> (LINHA, COLUNA)
 def roll_dice():
-    """Lança 2 dados -> (linha, coluna), como no enunciado."""
     return (random.randint(1, config.GRID_SIZE), random.randint(1, config.GRID_SIZE))
 
+# ZOMBIES FIXOS; PEÇAS E BALA ALEATÓRIAS, SEM SOBREPOSIÇÕES
 def generate_world():
-    """Zombies nas posições fixas; peças e bala aleatórias, sem sobreposições."""
-    # casas proibidas: início do robô, mota e zombies
     taken = {config.START_POS, config.BIKE_POS}
     for z in config.ZOMBIE_POS:
         taken.add(z)
 
-    if not config.RANDOM_ITEMS:                       # posições fixas para testar
+    if not config.RANDOM_ITEMS:
         return {"zombies": list(config.ZOMBIE_POS),
                 "parts": list(config.FIXED_PARTS),
                 "bullet": config.FIXED_BULLET}
 
     try:
-        random.seed(int(time.time()))                 # jogo diferente a cada arranque
+        random.seed(int(time.time()))           # JOGO DIFERENTE A CADA ARRANQUE
     except Exception:
         pass
 
     parts = []
     while len(parts) < config.NUM_PARTS:
         p = roll_dice()
-        if p not in taken:                            # volta a lançar se a casa estiver ocupada
+        if p not in taken:                      # CASA OCUPADA = LANÇA OUTRA VEZ
             parts.append(p)
             taken.add(p)
 
@@ -138,13 +176,13 @@ def generate_world():
 
     return {"zombies": list(config.ZOMBIE_POS), "parts": parts, "bullet": bullet}
 
-world = None    # criado no início de cada demo
+world = None    # CRIADO NO INÍCIO DE CADA DEMO
 
 # =====================================================================
 # ROBÔ COORDENADAS/MOVIMENTOS
 # =====================================================================
-HEADINGS = ["NORTH", "EAST", "SOUTH", "WEST"]
-DELTA = {"NORTH": (-1, 0), "EAST": (0, 1), "SOUTH": (1, 0), "WEST": (0, -1)}  # O que somar para atualizar as coordenadas atuais
+HEADINGS = ["NORTH", "EAST", "SOUTH", "WEST"]                                 # ORDEM HORÁRIA (IMPORTANTE)
+DELTA = {"NORTH": (-1, 0), "EAST": (0, 1), "SOUTH": (1, 0), "WEST": (0, -1)}  # O QUE SOMAR ÀS COORDENADAS
 
 class GridBot:
     def __init__(self, pos=config.START_POS, heading=config.START_HEADING):
@@ -155,31 +193,31 @@ class GridBot:
     def pos(self):
         return (self.row, self.col)
 
-    # VERIFICA SE PRÓXIMO MOVIMENTO É VALIDO 
+    # VERIFICA SE A CASA EXISTE NA GRELHA
     def inside(self, row, col):
         return 1 <= row <= config.GRID_SIZE and 1 <= col <= config.GRID_SIZE
 
-    # MOSTRA A GRELHA NO ECRÃ DO ROBÔ
+    # DESENHA A GRELHA NO ECRÃ DO ROBÔ
     def show(self):
-        CELL = 20                     # tamanho de cada casa no ecrã (px)
-        X0, Y0 = 2, 4                 # canto superior esquerdo da grelha
+        CELL = 20                     # TAMANHO DE CADA CASA NO ECRÃ (PX)
+        X0, Y0 = 2, 4                 # CANTO SUPERIOR ESQUERDO DA GRELHA
         n = config.GRID_SIZE
         size = n * CELL
 
-        def center(row, col):         # centro de uma casa no ecrã
+        def center(row, col):         # CENTRO DE UMA CASA NO ECRÃ
             return X0 + (col - 1) * CELL + CELL // 2, Y0 + (row - 1) * CELL + CELL // 2
 
         ev3.screen.clear()
-        # linhas da grelha
+        # LINHAS DA GRELHA
         for i in range(n + 1):
             ev3.screen.draw_line(X0 + i * CELL, Y0, X0 + i * CELL, Y0 + size)
             ev3.screen.draw_line(X0, Y0 + i * CELL, X0 + size, Y0 + i * CELL)
 
-        # mota: quadrado vazio
+        # MOTA: QUADRADO VAZIO
         bx, by = center(*config.BIKE_POS)
         ev3.screen.draw_box(bx - 5, by - 5, bx + 5, by + 5, fill=False, color=Color.BLACK)
 
-        # zombies (Z), peças (P) e bala (B)
+        # ZOMBIES (Z), PEÇAS (P) E BALA (B)
         if world is not None:
             for (r, c) in world["zombies"]:
                 x, y = center(r, c)
@@ -191,57 +229,57 @@ class GridBot:
                 x, y = center(*world["bullet"])
                 ev3.screen.draw_text(x - 4, y - 7, "B")
 
-        # robô: círculo cheio + linha para onde está virado
+        # ROBÔ: CÍRCULO CHEIO + LINHA PARA ONDE ESTÁ VIRADO
         cx, cy = center(self.row, self.col)
         ev3.screen.draw_circle(cx, cy, 4, fill=True, color=Color.BLACK)
         dr, dc = DELTA[self.heading]
         ev3.screen.draw_line(cx, cy, cx + dc * 9, cy + dr * 9, width=2)
 
-        # info à direita
+        # INFO À DIREITA
         ev3.screen.draw_text(X0 + size + 6, 10, "({},{})".format(self.row, self.col))
         ev3.screen.draw_text(X0 + size + 6, 35, self.heading[0])   # N / E / S / W
 
         print("pos=({},{}) heading={}".format(self.row, self.col, self.heading))
 
-    # VIRANDO ROBÔ
+    # VIRA PARA UMA DIREÇÃO (PELO CAMINHO MAIS CURTO)
     def face(self, target):
         cur = HEADINGS.index(self.heading)
         tgt = HEADINGS.index(target)
-        diff = (tgt - cur) % 4  # nº a virar à direita (0 = já está virado, não faz nada)
+        diff = (tgt - cur) % 4      # Nº DE VIRAGENS À DIREITA (0 = JÁ ESTÁ VIRADO)
         if diff == 1:
             turn_right()
         elif diff == 2:
             turn_around()
-        elif diff == 3:        # Virar 3x direita = Virar esquerda
+        elif diff == 3:             # 3x DIREITA = 1x ESQUERDA
             turn_left()
         self.heading = target
 
-    # MOVER ROBÔ
+    # MOVE N CASAS NUMA DIREÇÃO (SÓ ACEITA 1..MAX_STEP)
     def step(self, direction, n=1):
-        if not 1 <= n <= config.MAX_STEP:  # regras: [0,2] movimentos
+        if not 1 <= n <= config.MAX_STEP:
             ev3.speaker.beep(200, 300)
             print("Refused: can only move 1 or 2 squares, got", n)
             return False
         dr, dc = DELTA[direction]
-        new_r, new_c = self.row + dr * n, self.col + dc * n    # calcula as coordenadas destino
+        new_r, new_c = self.row + dr * n, self.col + dc * n     # CALCULA O DESTINO
         if not self.inside(new_r, new_c):
             ev3.speaker.beep(200, 300)
             print("Refused: ({},{}) is off the grid".format(new_r, new_c))
             return False
         self.face(direction)
         if config.LIVE_UPDATE:
-            for _ in range(n):              # anda casa a casa
+            for _ in range(n):              # ANDA CASA A CASA E ATUALIZA O ECRÃ
                 drive_squares(1)
                 self.row += dr
                 self.col += dc
                 self.show()
         else:
-            drive_squares(n)                # anda tudo de uma vez
+            drive_squares(n)                # ANDA TUDO DE UMA VEZ
             self.row, self.col = new_r, new_c
             self.show()
-        return True                         # avisa o go_to que o passo correu bem
+        return True                         # AVISA O GO_TO QUE CORREU BEM
 
-    # MOVIMENTO L (1 frente 1 ao lado)
+    # MOVIMENTO EM L (1 EM FRENTE + 1 AO LADO)
     def l_move(self, first_dir, second_dir):
         dr1, dc1 = DELTA[first_dir]
         dr2, dc2 = DELTA[second_dir]
@@ -255,16 +293,16 @@ class GridBot:
         self.step(second_dir, 1)
         return True
 
-    # PARA TESTAR E VER SE O ROBÔ VAI PARA ESSA COORDENADA
+    # VAI ATÉ UMA CASA (PRIMEIRO A LINHA, DEPOIS A COLUNA)
     def go_to(self, row, col):
         if not self.inside(row, col):
             return False
-        while self.row != row: # eixo vertical: vai NORTE se o alvo está acima, SUL se está abaixo
+        while self.row != row:      # EIXO VERTICAL: NORTE SE O ALVO ESTÁ ACIMA, SUL SE ESTÁ ABAIXO
             d = "SOUTH" if row > self.row else "NORTH"
             n = min(config.MAX_STEP, abs(row - self.row))
             if not self.step(d, n):
                 return False
-        while self.col != col: # eixo horizontal: mesma coisa, ESTE se o alvo está à direita, OESTE se está à esquerda
+        while self.col != col:      # EIXO HORIZONTAL: ESTE SE O ALVO ESTÁ À DIREITA, OESTE SE ESTÁ À ESQUERDA
             d = "EAST" if col > self.col else "WEST"
             n = min(config.MAX_STEP, abs(col - self.col))
             if not self.step(d, n):
@@ -272,7 +310,7 @@ class GridBot:
         return True
 
 # =====================================================================
-# TESTANDO: 1) Frente / 2) Virando / 3) Juntos / 4) Teste real
+# TESTES
 # =====================================================================
 def test_one_square():
     drive_squares(5)
@@ -292,14 +330,16 @@ def test_box():
 
 def test_demo_route():
     global world
-    world = generate_world()      # novas posições de peças e bala a cada demo
+    world = generate_world()      # NOVAS POSIÇÕES A CADA DEMO  
     bot = GridBot()
     bot.show()
     wait(1000)
     bot.go_to(6,6)             
     ev3.speaker.beep(800, 500)
 
-# Necessário para testar
+# =====================================================================
+# MENU (BOTÕES DO EV3)
+# =====================================================================
 def wait_for_button():
     while True:
         pressed = ev3.buttons.pressed()
@@ -320,19 +360,19 @@ def menu():
         ev3.screen.print("CENTER: exit")
         btn = wait_for_button()
         wait(500) 
-        # Ao carregar nos botões diferentes ele faz os testes diferentes ali de cima
         if btn == Button.UP:
             test_one_square()
         elif btn == Button.DOWN:
             test_turns()
         elif btn == Button.LEFT:
-            machete_attack()        # (test_box() continua definido, se precisarem)
+            machete_attack()
         elif btn == Button.RIGHT:
             test_demo_route()
         elif btn == Button.CENTER:
             break
         ev3.speaker.beep()
 
+# SEM MOTORES: SÓ MOSTRA QUE O CÓDIGO CHEGOU AO BLOCO
 def no_hardware_screen():
     """Sem motores ligados: só mostra que o código chegou ao bloco."""
     ev3.screen.clear()
@@ -344,6 +384,9 @@ def no_hardware_screen():
     while wait_for_button() != Button.CENTER:
         pass
 
+# =====================================================================
+# MAIN
+# =====================================================================
 if HARDWARE_OK:
     menu()
 else:
