@@ -10,8 +10,10 @@ import config
 # SETUP (config)
 # =====================================================================
 ev3 = EV3Brick()
-ev3.screen.print("Programa recebido!")  # aparece sempre, mesmo sem motores
+ev3.screen.clear()
+ev3.screen.print("Survivor-Bot " + config.VERSION)
 ev3.speaker.beep()
+wait(1500)
 
 # Se faltar um motor/sensor nas portas do config, não crasha: avisa no ecrã
 try:
@@ -43,6 +45,7 @@ def turn_degrees(angle):
     gyro.reset_angle(0)
     robot.turn(angle)
     robot.stop()
+    wait(150)
     # Correção de angulo com o sensor
     for _ in range(10):
         error = angle - gyro.angle()
@@ -50,16 +53,21 @@ def turn_degrees(angle):
             break
         robot.turn(error)
         robot.stop()
-        wait(50)
+        wait(150)
+
+    # DEBUG: mostra o alvo e o que o gyro mediu
+    ev3.screen.clear()
+    ev3.screen.print("Alvo:{} Gyro:{}".format(angle, gyro.angle()))
+    wait(2000)                
 
 def turn_right():
-    turn_degrees(90)
+    turn_degrees(90 - config.RIGHT_TURN_TRIM)
 
 def turn_left():
-    turn_degrees(-90)
+    turn_degrees(-(90 - config.LEFT_TURN_TRIM))
 
 def turn_around():
-    turn_degrees(180)
+    turn_degrees(180 - 2 * config.RIGHT_TURN_TRIM)
 
 # =====================================================================
 # ROBÔ COORDENADAS/MOVIMENTOS
@@ -152,10 +160,12 @@ class GridBot:
 # TESTANDO: 1) Frente / 2) Virando / 3) Juntos / 4) Teste real
 # =====================================================================
 def test_one_square():
-    drive_squares(1)
+    drive_squares(5)
 
 def test_turns():
+    ev3.screen.clear()
     for _ in range(4):
+        ev3.screen.print("Virando")
         turn_right()
         wait(300)
 
@@ -169,14 +179,11 @@ def test_demo_route():
     bot = GridBot()
     bot.show()
     wait(1000)
-    bot.step("SOUTH", 2)          # (1,1) -> (3,1)
-    bot.step("EAST", 1)           # (3,1) -> (3,2)
-    bot.l_move("SOUTH", "EAST")   # (3,2) -> (4,3)
-    bot.go_to(6, 6)               # verifica se vai para (6,6)
+    bot.go_to(3, 4)               # muda para a casa que quiseres testar
     ev3.speaker.beep(800, 500)
-    bot.step("NORTH", 3)          # deve recusar com n = 3 (faz beep)
-    bot.go_to(1, 1)               # verifica se volta a casa
-    ev3.speaker.beep(800, 500)
+    # bot.step("NORTH", 3)          # deve recusar com n = 3 (faz beep)
+    # bot.go_to(1, 1)               # verifica se volta a casa
+    # ev3.speaker.beep(800, 500)
 
 # Necessário para testar
 def wait_for_button():
