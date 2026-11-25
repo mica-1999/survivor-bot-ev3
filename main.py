@@ -13,6 +13,7 @@ import urandom as random          # NÚMEROS ALEATÓRIOS (MICROPYTHON DO EV3)
 # ARRANQUE
 # =====================================================================
 ev3 = EV3Brick()
+ev3.speaker.set_volume(100)       # VOLUME NO MÁXIMO (0-100)
 ev3.screen.clear()
 ev3.screen.print("Survivor-Bot")
 try:
@@ -137,6 +138,14 @@ def machete_attack():
         ev3.speaker.beep(1000, 30)                                       # BOOM
         machete.run_target(config.MACHETE_SPEED, 0)                      # SOBE
 
+# ATAQUE NO JOGO: AVANÇA ATÉ PERTO DA LINHA, GOLPE, VOLTA AO CENTRO DA CASA
+def machete_lunge():
+    robot.straight(config.ATTACK_LUNGE)
+    robot.stop()
+    machete_attack()
+    robot.straight(-config.ATTACK_LUNGE)
+    robot.stop()
+
 # =====================================================================
 # JOGO
 # =====================================================================
@@ -178,28 +187,33 @@ class GridBot:
         if g is not None:
             g.sb = (self.row, self.col)
 
+    # QUANTAS CASAS PODE ANDAR NUMA DIREÇÃO SEM ENTRAR NA CASA DE UM ZOMBIE (NÃO BATE NOS BLOCOS)
+    def free_steps(self, direction, n):
+        dr, dc = DELTA[direction]
+        for i in range(1, n + 1):
+            if g is not None and g.zombie_at((self.row + dr * i, self.col + dc * i)) is not None:
+                return i - 1                # PÁRA ANTES DO ZOMBIE
+        return n
+
     # UM MOVIMENTO (1 TURNO) EM DIREÇÃO A UMA CASA (ATÉ MAX_STEP CASAS)
     # VAI PELO EIXO QUE FALTA MAIS -> CAMINHO EM "ESCADA" PELO MEIO DA GRELHA
-    # stop_before=True: PÁRA AO LADO DO ALVO (PARA NÃO ENTRAR NA CASA DE UM ZOMBIE)
-    def step_toward(self, row, col, stop_before=False):
-        dr, dc = abs(row - self.row), abs(col - self.col)
+    # ZOMBIE NO CAMINHO: ANDA MENOS OU TENTA O OUTRO EIXO; SE NÃO DER, FICA PARADO
+    def step_toward(self, row, col):
+        dr, dc = row - self.row, col - self.col
         if dr == 0 and dc == 0:
             return False                    # JÁ ESTÁ LÁ
-        if dr >= dc:
-            n = min(config.MAX_STEP, dr)
-            if stop_before and dc == 0 and n == dr:
-                n -= 1                      # FICA UMA CASA ANTES
-            if n == 0:
-                return False                # JÁ ESTÁ AO LADO
-            d = "SOUTH" if row > self.row else "NORTH"
-            return self.step(d, n)
-        n = min(config.MAX_STEP, dc)
-        if stop_before and dr == 0 and n == dc:
-            n -= 1
-        if n == 0:
-            return False
-        d = "EAST" if col > self.col else "WEST"
-        return self.step(d, n)
+        moves = []
+        if dr != 0:
+            moves.append(("SOUTH" if dr > 0 else "NORTH", abs(dr)))
+        if dc != 0:
+            moves.append(("EAST" if dc > 0 else "WEST", abs(dc)))
+        if abs(dc) > abs(dr):
+            moves.reverse()                 # EIXO QUE FALTA MAIS PRIMEIRO
+        for d, dist in moves:
+            n = self.free_steps(d, min(config.MAX_STEP, dist))
+            if n > 0:
+                return self.step(d, n)
+        return False                        # BLOQUEADO (OU JÁ AO LADO DO ZOMBIE ALVO)
 
     # VERIFICA SE A CASA ESTÁ DENTRO DA GRELHA (1 = DENTRO, 0 = FORA).
     def inside(self, row, col):
@@ -325,16 +339,78 @@ def closest(positions):
             best = p
     return best
 
-# OBJETIVO DO SB -> (CASA, É ZOMBIE?)
-# 1) PEÇA NO CHÃO MAIS PERTO  2) ZOMBIE COM PEÇA  3) MOTA
+# OBJETIVO DO SB: 1) PEÇA NO CHÃO MAIS PERTO  2) ZOMBIE COM PEÇA  3) MOTA
 def next_target():
     p = closest(g.parts)
     if p is not None:
-        return p, False
+        return p
     z = closest([z["pos"] for z in g.zombies if z["part"] is not None])
     if z is not None:
-        return z, True
-    return config.BIKE_POS, False
+        return z                    # step_toward PÁRA AO LADO DELE
+    return config.BIKE_POS
+
+# MOSTRA A GRELHA NO PC (OUTPUT DO VS CODE, VIA BLUETOOTH)
+# R = ROBÔ, Z/z = ZOMBIE (NORMAL/ATORDOADO), P = PEÇA, B = BALA, M = MOTA
+# À DIREITA: ESTADO DO JOGO + O QUE ACONTECEU NO TURNO (COMO NO ECRÃ DO EV3)
+events = []         # MENSAGENS DO TURNO (MOSTRADAS NO PRÓXIMO TABULEIRO)
+
+def print_board(bot, title=""):
+    global events
+    n = config.GRID_SIZE
+    sep = "     " + "+-----" * n + "+"
+
+    # LINHAS DA GRELHA
+    grid = ["      " + "".join("   {}  ".format(c) for c in range(1, n + 1)), sep]
+    for r in range(1, n + 1):
+        line = "  {}  |".format(r)
+        for c in range(1, n + 1):
+            pos = (r, c)
+            ch = " "
+            if pos == config.BIKE_POS:
+                ch = "M"
+            if pos in g.parts:
+                ch = "P"
+            if pos == g.bullet:
+                ch = "B"
+            z = g.zombie_at(pos)
+            if z is not None:
+                ch = "z" if z["stun"] > 0 else "Z"
+            if pos == bot.pos():
+                ch = "R"
+            line += "  {}  |".format(ch)
+        grid.append(line)
+        grid.append(sep)
+
+    # PAINEL À DIREITA
+    info = [
+        "TURNO {}".format(g.turn),
+        "",
+        "SB:      ({},{})".format(bot.row, bot.col),
+        "VIRADO:  {}".format(bot.heading),
+        "PECAS:   {}".format(g.sb_parts),
+        "MOTA:    {}/{}".format(g.bike_parts, g.num_parts),
+        "BALA:    {}".format("SIM" if g.has_bullet else "NAO"),
+        "ALARME:  {}".format("LIGADO" if g.alarm else "-"),
+        "",
+    ]
+    info += ["> " + e for e in events]
+    events = []
+
+    print()
+    print("=" * 20 + " {} ".format(title if title else "TURNO {}".format(g.turn)) + "=" * 20)
+    for i in range(max(len(grid), len(info))):
+        left = grid[i] if i < len(grid) else ""
+        right = info[i] if i < len(info) else ""
+        print(left + " " * (50 - len(left)) + right)
+
+# GUARDA UMA MENSAGEM DO TURNO (APARECE À DIREITA DO PRÓXIMO TABULEIRO)
+def log(msg):
+    events.append(msg)
+
+# ESPERA ENTRE TURNOS (TEMPO PARA MEXER OS BLOCOS NA GRELHA)
+def pause(bot):
+    print_board(bot)
+    wait(config.TURN_DELAY)
 
 # TIRO DE PISTOLA (NÃO HÁ PISTOLA FÍSICA: SÓ SOM)
 def pistol_shot():
@@ -362,10 +438,12 @@ def sb_attack(bot):
 
     # PISTOLA SE O ZOMBIE TRAZ PEÇA E HÁ BALA; SENÃO NAVALHA
     if target["part"] is not None and g.has_bullet:
+        log("PISTOLA no zombie em {}{}".format(target["pos"], " (tinha peca)" if target["part"] else ""))
         pistol_shot()
         g.pistol(target)
     else:
-        machete_attack()
+        log("NAVALHA no zombie em {}{}".format(target["pos"], " (tinha peca)" if target["part"] else ""))
+        machete_lunge()
         g.machete(target)
     bot.show()
     return True
@@ -377,31 +455,43 @@ def test_demo_route():
     bot = GridBot()
     bot.sync()
     bot.show()
-    wait(1000)
+    pause(bot)                    # TEMPO PARA POR OS BLOCOS/PAPÉIS NA GRELHA
     max_turns = getattr(config, "GAME_MAX_TURNS", 30)
 
     while g.turn < max_turns:
         # 1) TURNO DO ROBÔ: UM MOVIMENTO EM DIREÇÃO AO OBJETIVO + UM ATAQUE
-        (row, col), is_zombie = next_target()
-        bot.step_toward(row, col, stop_before=is_zombie)
+        before = (bot.pos(), g.sb_parts, g.has_bullet, g.bike_parts)
+        bot.step_toward(*next_target())
+        log("SB moveu-se {} -> {}".format(before[0], bot.pos()) if bot.pos() != before[0] else "SB ficou parado")
         g.sb_arrived()                # ZOMBIE? BALA? PEÇA? MOTA?
+        if g.has_bullet and not before[2]:
+            log("Apanhou a BALA")
+        if g.sb_parts > before[1]:
+            log("Apanhou uma PECA -> ALARME LIGADO")
+        if g.bike_parts > before[3]:
+            log("Entregou pecas na MOTA ({}/{})".format(g.bike_parts, g.num_parts))
         bot.show()
         if g.lost or g.won:
             break
         sb_attack(bot)                # ZOMBIE AO LADO? ATACA
 
         # 2) TURNO DOS ZOMBIES
+        zparts = [z["part"] for z in g.zombies]
         g.zombies_turn()
+        for z, had in zip(g.zombies, zparts):
+            if z["part"] is not None and had is None:
+                log("Zombie em {} apanhou uma PECA".format(z["pos"]))
         bot.show()
         if g.lost:
             break
-        wait(500)
+        pause(bot)
 
     end_screen(bot)
 
 # ECRÃ DO FIM DO JOGO (CENTER PARA VOLTAR AO MENU)
 def end_screen(bot):
     bot.show()
+    print_board(bot, "APANHADO" if g.lost else "MOTA CONSERTADA!" if g.won else "FIM")
     if g.lost:
         ev3.screen.draw_text(126, 108, "APANHADO")
         ev3.speaker.beep(200, 800)

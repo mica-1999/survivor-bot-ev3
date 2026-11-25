@@ -50,6 +50,7 @@ MACHETE_DIRECTION = Direction.CLOCKWISE     # DIREÇÃO CIMA-BAIXO / BAIXO-CIMA
 MACHETE_SPEED = 1200                        # VELOCIDADE DA NAVALHA
 MACHETE_ANGLE = 90                          # AJUSTE DO BRAÇO (º)
 MACHETE_HITS = 3                            # Nº DE VEZES / GOLPE
+ATTACK_LUNGE = 100                          # AVANÇA ANTES DO GOLPE E VOLTA (MM)
 
 # =====================================================================
 # GRELHA
@@ -59,6 +60,7 @@ START_POS = (1, 1)
 START_HEADING = "SOUTH"     # SENTIDO ROBÔ INICIALMENTE
 MAX_STEP = 2                # MÁX CASAS / MOVIMENTO
 LIVE_UPDATE = True          # ATUALIZA CASAS NO ECRÃ
+TURN_DELAY = 3000           # ESPERA ENTRE TURNOS (MS)
 
 # =====================================================================
 # POSIÇÕES
