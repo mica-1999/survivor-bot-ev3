@@ -35,7 +35,7 @@ RIGHT_TURN_TRIM = -1        # GRAUS A MENOS (VIRA DIREITA)
 # =====================================================================
 # SENSOR DE COR (alinhar linhas pretas)
 # =====================================================================
-USE_COLOR_ALIGN = True
+USE_COLOR_ALIGN = False
 COLOR_PORT = Port.S1
 COLOR_SENSOR_OFFSET = 95    # DISTANCIA RODA-COLORSENSOR
 BLACK_THRESHOLD = 20        # REFLEXÃO = LINHA PRETA (CALIBRAR DEPOIS)
