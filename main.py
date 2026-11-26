@@ -1,19 +1,19 @@
 #!/usr/bin/env pybricks-micropython
 from pybricks.hubs import EV3Brick
-from pybricks.ev3devices import Motor, GyroSensor, ColorSensor
+from pybricks.ev3devices import Motor, GyroSensor, ColorSensor, UltrasonicSensor
 from pybricks.parameters import Button, Color
 from pybricks.robotics import DriveBase
 from pybricks.tools import wait
 import config
-import game                       # LÓGICA DO JOGO (ZOMBIES, PEÇAS, BALA...)
+import brain                      # O QUE O ROBÔ SABE DO TABULEIRO (SÓ O QUE OS SENSORES DESCOBREM)
 import os, time
-import urandom as random          # NÚMEROS ALEATÓRIOS (MICROPYTHON DO EV3)
+import urandom as random          # NÚMEROS ALEATÓRIOS (EMPATES NA EXPLORAÇÃO)
 
 # =====================================================================
 # ARRANQUE
 # =====================================================================
 ev3 = EV3Brick()
-ev3.speaker.set_volume(100)       # VOLUME NO MÁXIMO (0-100)
+ev3.speaker.set_volume(100)
 ev3.screen.clear()
 ev3.screen.print("Survivor-Bot")
 try:
@@ -38,7 +38,7 @@ try:
 except OSError:
     HARDWARE_OK = False
 
-# NAVALHA (À PARTE: O ROBÔ ANDA MESMO SEM ELA)
+# NAVALHA
 machete = None
 if config.USE_MACHETE:
     try:
@@ -47,31 +47,36 @@ if config.USE_MACHETE:
     except OSError:
         machete = None
 
-# SENSOR DE COR (SE NÃO ESTIVER LIGADO, DESLIGA O ALINHAMENTO)
+# SENSOR DE COR
 color = None
-if config.USE_COLOR_ALIGN:
+if config.USE_COLOR_ALIGN or config.USE_COLOR_ITEMS:
     try:
         color = ColorSensor(config.COLOR_PORT)
     except OSError:
         color = None
 
+# ULTRASSÓNICO
+ultra = None
+if config.USE_ULTRA:
+    try:
+        ultra = UltrasonicSensor(config.ULTRA_PORT)
+    except OSError:
+        ultra = None
+
 # =====================================================================
 # MOVIMENTO BÁSICO
 # =====================================================================
-
 # ANDA 1 CASA USANDO A LINHA PRETA COMO REFERÊNCIA
 def drive_one_square_aligned():
     robot.reset()
     robot.drive(config.SEARCH_SPEED, 0)
 
-    # SE JÁ ESTIVER EM CIMA DO PRETO, SAI PRIMEIRO DA LINHA
-    while color.reflection() < config.BLACK_THRESHOLD and robot.distance() < config.SQUARE_SIZE:
-        wait(5)
-
     # ANDA ATÉ VER A LINHA PRETA
     while color.reflection() >= config.BLACK_THRESHOLD and robot.distance() < config.SQUARE_SIZE:
         wait(5)
     robot.stop()
+    print("Parou: reflexao={} distancia={}mm".format(color.reflection(), robot.distance()))
+    wait(config.LINE_PAUSE)                 # PÁRA UM BOCADO NA LINHA (PARA SE VER)
 
     if robot.distance() < config.SQUARE_SIZE:
         # VIU A LINHA: DAQUI ATÉ AO CENTRO DA PRÓXIMA CASA
@@ -81,9 +86,9 @@ def drive_one_square_aligned():
         robot.straight(config.SQUARE_SIZE - robot.distance())
     robot.stop()
 
-# ANDA N CASAS (NEGATIVO = TRÁS). COM SENSOR DE COR, ALINHA EM CADA LINHA EM CADA CASA
+# ANDA N CASAS (NEGATIVO = TRÁS). COM ALINHAMENTO LIGADO, ALINHA EM CADA LINHA
 def drive_squares(n=1):
-    if color is None or n <= 0:
+    if not config.USE_COLOR_ALIGN or color is None or n <= 0:
         robot.straight(n * config.SQUARE_SIZE)
         robot.stop()
         return
@@ -103,10 +108,10 @@ def turn_degrees(angle):
     gyro.reset_angle(0)
     robot.turn(angle)
     robot.stop()
-    
+
     # CORREÇÃO COM O GYRO (Nº DE CORREÇÕES NO CONFIG)
     for _ in range(config.GYRO_MAX_CORRECTIONS):
-        wait(300)                   
+        wait(300)
         error = angle - gyro.angle()
         if abs(error) <= config.GYRO_TOLERANCE:
             break
@@ -123,7 +128,7 @@ def turn_around():
     turn_degrees(180 - 2 * config.RIGHT_TURN_TRIM)
 
 # =====================================================================
-# NAVALHA (ATAQUE)
+# NAVALHA (ATAQUE) E ANIMAÇÃO DE APANHAR
 # =====================================================================
 def machete_attack():
     if machete is None:
@@ -146,26 +151,130 @@ def machete_lunge():
     robot.straight(-config.ATTACK_LUNGE)
     robot.stop()
 
-# =====================================================================
-# JOGO
-# =====================================================================
-g = None    # JOGO ATUAL (CRIADO NO INÍCIO DE CADA DEMO)
+# APANHAR PEÇA/BALA: BRAÇO SOBE DEVAGAR E VOLTA + SONS (DIFERENTE DO ATAQUE)
+def pickup_animation():
+    ev3.speaker.beep(600, 80)
+    ev3.speaker.beep(900, 80)
+    if machete is not None:
+        machete.run_target(config.PICKUP_SPEED, config.PICKUP_ANGLE)
+        wait(300)
+        machete.run_target(config.PICKUP_SPEED, 0)
+    ev3.speaker.beep(1200, 150)
 
-# CRIA UM JOGO NOVO COM OS VALORES DO CONFIG
-def new_game():
-    try:
-        random.seed(int(time.time()))           # JOGO DIFERENTE A CADA ARRANQUE
-    except Exception:
-        pass
-    fixed = not config.RANDOM_ITEMS
-    return game.Game(random,
-                     grid_size=config.GRID_SIZE,
-                     sb_pos=config.START_POS,
-                     bike_pos=config.BIKE_POS,
-                     zombie_pos=config.ZOMBIE_POS,
-                     num_parts=config.NUM_PARTS,
-                     fixed_parts=config.FIXED_PARTS if fixed else None,
-                     fixed_bullet=config.FIXED_BULLET if fixed else None)
+# TIRO DE PISTOLA (NÃO HÁ PISTOLA FÍSICA: SÓ SOM)
+def pistol_shot():
+    ev3.speaker.beep(1500, 80)
+    ev3.speaker.beep(300, 200)
+
+# =====================================================================
+# SENSORES DO JOGO
+# =====================================================================
+B = None    # CÉREBRO DO JOGO ATUAL (CRIADO NO INÍCIO DE CADA DEMO)
+
+# NOME DE UMA COR (PARA O ECRÃ / PC)
+COLOR_NAMES = [(Color.RED, "VERMELHO"), (Color.BLUE, "AZUL"), (Color.BLACK, "PRETO"),
+               (Color.WHITE, "BRANCO"), (Color.GREEN, "VERDE"), (Color.YELLOW, "AMARELO"),
+               (Color.BROWN, "CASTANHO"), (None, "SEM COR")]
+
+def color_name(c):
+    for value, name in COLOR_NAMES:
+        if c == value:
+            return name
+    return "OUTRA"
+
+# LÊ A COR DO CHÃO VÁRIAS VEZES E FICA COM A MAIS VOTADA
+def read_floor_color():
+    votes = []                      # [[COR, Nº DE VEZES], ...]
+    for _ in range(config.COLOR_SAMPLES):
+        c = color.color()
+        for v in votes:
+            if v[0] == c:
+                v[1] += 1
+                break
+        else:
+            votes.append([c, 1])
+        wait(config.COLOR_SAMPLE_MS)
+    best = votes[0]
+    for v in votes:
+        if v[1] > best[1]:
+            best = v
+    if best[1] < config.COLOR_MIN_VOTES:
+        return None                 # INSTÁVEL: NÃO CONFIA
+    return best[0]
+
+# O QUE ESTÁ NO CHÃO DESTA CASA: "part" (VERMELHO) / "bullet" (AZUL) / None
+def floor_object():
+    if not config.USE_COLOR_ITEMS or color is None:
+        return None
+    c = read_floor_color()
+    if c == config.PART_COLOR:
+        return "part"
+    if c == config.BULLET_COLOR:
+        return "bullet"
+    return None
+
+# ÂNGULO PARA A VOLTA DE 360º (GYRO SE HOUVER, SENÃO AS RODAS)
+def spin_reset():
+    if gyro is not None:
+        gyro.reset_angle(0)
+    else:
+        robot.reset()
+
+def spin_angle():
+    return gyro.angle() if gyro is not None else robot.angle()
+
+# CHEIRO: DÁ UMA VOLTA DE 360º A LER O ULTRASSÓNICO -> [(ÂNGULO, DISTÂNCIA), ...]
+def spin_scan():
+    readings = []
+    if ultra is None:
+        return readings
+    spin_reset()
+    while spin_angle() < 360:
+        robot.drive(0, config.SCAN_RATE)
+        d = ultra.distance()
+        if d < config.SCAN_MAX_MM:
+            readings.append((spin_angle(), d))
+        wait(config.SCAN_POLL_MS)
+    robot.stop()
+    wait(300)
+    error = 360 - spin_angle()                  # VOLTA À DIREÇÃO EM QUE ESTAVA
+    if abs(error) > config.GYRO_TOLERANCE:
+        robot.turn(error)
+        robot.stop()
+    return readings
+
+HEADING_DEG = {"NORTH": 0, "EAST": 90, "SOUTH": 180, "WEST": 270}
+
+# ANTES DE ANDAR CADA CASA: HÁ ALGUMA COISA MESMO EM FRENTE, NA PRÓXIMA CASA? (NÃO BATE NOS ZOMBIES)
+def front_blocked():
+    if ultra is None:
+        return False
+    hits = 0
+    for _ in range(3):
+        d = ultra.distance() + config.ULTRA_OFFSET
+        if d <= config.SQUARE_SIZE + config.SCAN_TOL:
+            hits += 1
+        wait(20)
+    return hits >= 2
+
+# RECONHECIMENTO DO TURNO: VOLTA DE 360º E ATUALIZA OS ZOMBIES NO CÉREBRO
+def scan_zombies(bot):
+    if ultra is None:
+        log("SEM ULTRASSONICO: nao sabe onde estao os zombies")
+        B.set_scan(bot.pos(), set())
+        return
+    ev3.screen.draw_text(126, 108, "SCAN")
+    readings = spin_scan()
+    found = B.zombies_from_scan(bot.pos(), HEADING_DEG[bot.heading], readings,
+                                config.SQUARE_SIZE, config.ULTRA_OFFSET, config.SCAN_WINDOW,
+                                config.SCAN_TOL, config.SCAN_MIN_HITS)
+    B.set_scan(bot.pos(), found)
+    if config.SCAN_DEBUG:
+        print("SCAN em {}: {} leituras -> {}".format(bot.pos(), len(readings),
+              ["{}:{}".format(int(a), int(d)) for a, d in readings]))
+    log("CHEIRO: {} zombie(s) a 1 casa, {} a 2 casas".format(B.smell[0], B.smell[1]))
+    for z in B.zombies:
+        log("Zombie em {}".format(z))
 
 # =====================================================================
 # ROBÔ COORDENADAS/MOVIMENTOS
@@ -178,20 +287,15 @@ class GridBot:
         self.row, self.col = pos
         self.heading = heading
 
-    # POSIÇÃO ATUAL 
+    # POSIÇÃO ATUAL
     def pos(self):
         return (self.row, self.col)
 
-    # PASSA A POSIÇÃO DO ROBÔ PARA O JOGO
-    def sync(self):
-        if g is not None:
-            g.sb = (self.row, self.col)
-
-    # QUANTAS CASAS PODE ANDAR NUMA DIREÇÃO SEM ENTRAR NA CASA DE UM ZOMBIE (NÃO BATE NOS BLOCOS)
+    # QUANTAS CASAS PODE ANDAR NUMA DIREÇÃO SEM ENTRAR NA CASA DE UM ZOMBIE (QUE ELE CONHEÇA)
     def free_steps(self, direction, n):
         dr, dc = DELTA[direction]
         for i in range(1, n + 1):
-            if g is not None and g.zombie_at((self.row + dr * i, self.col + dc * i)) is not None:
+            if B is not None and (self.row + dr * i, self.col + dc * i) in B.blocked():
                 return i - 1                # PÁRA ANTES DO ZOMBIE
         return n
 
@@ -202,6 +306,16 @@ class GridBot:
         dr, dc = row - self.row, col - self.col
         if dr == 0 and dc == 0:
             return False                    # JÁ ESTÁ LÁ
+        # ALVO NA DIAGONAL (1 + 1): MOVIMENTO EM L NUM SÓ TURNO
+        if abs(dr) == 1 and abs(dc) == 1:
+            vert = "SOUTH" if dr > 0 else "NORTH"
+            horiz = "EAST" if dc > 0 else "WEST"
+            orders = [(vert, horiz), (horiz, vert)]
+            if random.randint(0, 1):
+                orders.reverse()            # QUAL DAS DUAS ESQUINAS: À SORTE
+            for first, second in orders:
+                if self.l_move(first, second):
+                    return True
         moves = []
         if dr != 0:
             moves.append(("SOUTH" if dr > 0 else "NORTH", abs(dr)))
@@ -219,7 +333,7 @@ class GridBot:
     def inside(self, row, col):
         return 1 <= row <= config.GRID_SIZE and 1 <= col <= config.GRID_SIZE
 
-    # DESENHA A GRELHA NO ECRÃ DO ROBÔ
+    # DESENHA NO ECRÃ O QUE O ROBÔ SABE (NÃO O TABULEIRO REAL)
     def show(self):
         CELL = 20                     # TAMANHO DE CADA CASA NO ECRÃ (PX)
         X0, Y0 = 2, 4                 # CANTO SUPERIOR ESQUERDO DA GRELHA
@@ -239,17 +353,21 @@ class GridBot:
         bx, by = center(*config.BIKE_POS)
         ev3.screen.draw_box(bx - 5, by - 5, bx + 5, by + 5, fill=False, color=Color.BLACK)
 
-        # PEÇAS (P), BALA (B) E ZOMBIES (Z = NORMAL, z = ATORDOADO)
-        if g is not None:
-            for (r, c) in g.parts:
+        if B is not None:
+            # CASAS JÁ VISTAS: PONTO PEQUENO
+            for (r, c) in B.visited:
+                x, y = center(r, c)
+                ev3.screen.draw_circle(x, y, 1, fill=True, color=Color.BLACK)
+            # PEÇAS (P) E BALA (B) VISTAS, ZOMBIES (Z = NORMAL, z = ATORDOADO)
+            for (r, c) in B.parts_seen:
                 x, y = center(r, c)
                 ev3.screen.draw_text(x - 4, y - 7, "P")
-            if g.bullet is not None:
-                x, y = center(*g.bullet)
+            if B.bullet_seen is not None:
+                x, y = center(*B.bullet_seen)
                 ev3.screen.draw_text(x - 4, y - 7, "B")
-            for z in g.zombies:
-                x, y = center(*z["pos"])
-                ev3.screen.draw_text(x - 4, y - 7, "z" if z["stun"] > 0 else "Z")
+            for z in B.zombies:
+                x, y = center(*z)
+                ev3.screen.draw_text(x - 4, y - 7, "z" if z in B.stunned else "Z")
 
         # ROBÔ: CÍRCULO CHEIO + LINHA PARA ONDE ESTÁ VIRADO
         cx, cy = center(self.row, self.col)
@@ -260,11 +378,11 @@ class GridBot:
         # INFO À DIREITA
         ev3.screen.draw_text(X0 + size + 6, 10, "({},{})".format(self.row, self.col))
         ev3.screen.draw_text(X0 + size + 6, 30, self.heading[0])   # N / E / S / W
-        if g is not None:
-            ev3.screen.draw_text(X0 + size + 6, 50, "T{}".format(g.turn))   # TURNO
+        if B is not None:
+            ev3.screen.draw_text(X0 + size + 6, 50, "T{}".format(B.turn))   # TURNO
             # PEÇAS QUE TRAZ (P) + BALA (B). EX.: "P1B"
-            ev3.screen.draw_text(X0 + size + 6, 70, "P{}{}".format(g.sb_parts, "B" if g.has_bullet else ""))
-            if g.alarm:
+            ev3.screen.draw_text(X0 + size + 6, 70, "P{}{}".format(B.sb_parts, "B" if B.has_bullet else ""))
+            if B.alarm:
                 ev3.screen.draw_text(X0 + size + 6, 90, "ALARM")      # ALARME LIGADO
 
     # VIRA PARA UMA DIREÇÃO (PELO CAMINHO MAIS CURTO)
@@ -281,6 +399,7 @@ class GridBot:
         self.heading = target
 
     # MOVE N CASAS NUMA DIREÇÃO (SÓ ACEITA 1..MAX_STEP)
+    # NA CASA DO MEIO LÊ O CHÃO (FICA A SABER O QUE LÁ ESTÁ, MAS NÃO APANHA)
     def step(self, direction, n=1):
         if not 1 <= n <= config.MAX_STEP:
             ev3.speaker.beep(200, 300)      # RECUSADO: BEEP GRAVE
@@ -292,31 +411,254 @@ class GridBot:
             return False
         self.face(direction)
         if config.LIVE_UPDATE:
-            for _ in range(n):              # ANDA CASA A CASA E ATUALIZA O ECRÃ
+            for i in range(n):              # ANDA CASA A CASA E ATUALIZA O ECRÃ
+                ahead = (self.row + dr, self.col + dc)
+                if B is not None and front_blocked():
+                    B.zombies.add(ahead)    # ZOMBIE MESMO EM FRENTE: PÁRA AQUI
+                    log("Zombie em frente em {}: parou".format(ahead))
+                    self.show()
+                    return i > 0
                 drive_squares(1)
                 self.row += dr
                 self.col += dc
-                self.sync()
+                if i < n - 1 and B is not None:
+                    obj = floor_object()    # CASA DO MEIO: SÓ OLHA
+                    B.see_floor(self.pos(), obj, stop=False)
+                    if obj is not None:
+                        log("Viu {} em {} (sem parar)".format("PECA" if obj == "part" else "BALA", self.pos()))
                 self.show()
         else:
             drive_squares(n)                # ANDA TUDO DE UMA VEZ
             self.row, self.col = new_r, new_c
-            self.sync()
             self.show()
         return True                         # MOVIMENTO FEITO
 
-    # MOVIMENTO EM L (1 EM FRENTE + 1 AO LADO)
+    # MOVIMENTO EM L (1 NUMA DIREÇÃO + 1 NOUTRA). NÃO ENTRA EM CASAS COM ZOMBIES QUE CONHEÇA
+    # NA ESQUINA LÊ O CHÃO (FICA A SABER, NÃO APANHA)
     def l_move(self, first_dir, second_dir):
         dr1, dc1 = DELTA[first_dir]
         dr2, dc2 = DELTA[second_dir]
-        end_r = self.row + dr1 + dr2
-        end_c = self.col + dc1 + dc2
-        if not self.inside(self.row + dr1, self.col + dc1) or not self.inside(end_r, end_c):
-            ev3.speaker.beep(200, 300)      # FORA DA GRELHA: BEEP GRAVE
-            return False
-        self.step(first_dir, 1)
+        corner = (self.row + dr1, self.col + dc1)
+        end = (self.row + dr1 + dr2, self.col + dc1 + dc2)
+        if not self.inside(*corner) or not self.inside(*end):
+            return False                    # FORA DA GRELHA
+        if B is not None and (corner in B.blocked() or end in B.blocked()):
+            return False                    # ZOMBIE NO CAMINHO
+        if not self.step(first_dir, 1):
+            return True                     # ZOMBIE EM FRENTE: NÃO SE MEXEU (MAS GASTOU O TURNO)
+        if B is not None:
+            obj = floor_object()            # ESQUINA DO L: SÓ OLHA
+            B.see_floor(self.pos(), obj, stop=False)
+            if obj is not None:
+                log("Viu {} em {} (sem parar)".format("PECA" if obj == "part" else "BALA", self.pos()))
         self.step(second_dir, 1)
         return True
+
+# =====================================================================
+# MOSTRA NO PC O QUE O ROBÔ SABE (OUTPUT DO VS CODE, VIA BLUETOOTH)
+# R = ROBÔ, ? = AINDA NÃO VISTA, (VAZIO) = VISTA SEM NADA, P = PEÇA VISTA, B = BALA VISTA,
+# Z/z = ZOMBIE DETETADO (NORMAL/ATORDOADO), M = MOTA
+# =====================================================================
+events = []         # MENSAGENS DO TURNO (MOSTRADAS NO PRÓXIMO TABULEIRO)
+
+def print_board(bot, title=""):
+    global events
+    n = config.GRID_SIZE
+    sep = "     " + "+-----" * n + "+"
+
+    # LINHAS DA GRELHA
+    grid = ["      " + "".join("   {}  ".format(c) for c in range(1, n + 1)), sep]
+    for r in range(1, n + 1):
+        line = "  {}  |".format(r)
+        for c in range(1, n + 1):
+            pos = (r, c)
+            ch = " " if pos in B.visited else "?"
+            if pos == config.BIKE_POS:
+                ch = "M"
+            if pos in B.parts_seen:
+                ch = "P"
+            if pos == B.bullet_seen:
+                ch = "B"
+            if pos in B.zombies:
+                ch = "z" if pos in B.stunned else "Z"
+            if pos == bot.pos():
+                ch = "R"
+            line += "  {}  |".format(ch)
+        grid.append(line)
+        grid.append(sep)
+
+    # PAINEL À DIREITA
+    info = [
+        "TURNO {}".format(B.turn),
+        "",
+        "SB:      ({},{})".format(bot.row, bot.col),
+        "VIRADO:  {}".format(bot.heading),
+        "PECAS:   {}".format(B.sb_parts),
+        "MOTA:    {}/{}".format(B.bike_parts, B.num_parts),
+        "BALA:    {}".format("SIM" if B.has_bullet else "NAO"),
+        "ALARME:  {}".format("LIGADO (zombies vao atras do SB!)" if B.alarm else "-"),
+        "CHEIRO:  {} a 1 casa, {} a 2 casas".format(B.smell[0], B.smell[1]),
+        "",
+    ]
+    info += ["> " + e for e in events]
+    events = []
+
+    print()
+    print("=" * 20 + " {} ".format(title if title else "TURNO {}".format(B.turn)) + "=" * 20)
+    for i in range(max(len(grid), len(info))):
+        left = grid[i] if i < len(grid) else ""
+        right = info[i] if i < len(info) else ""
+        print(left + " " * (50 - len(left)) + right)
+
+# GUARDA UMA MENSAGEM DO TURNO (APARECE À DIREITA DO PRÓXIMO TABULEIRO)
+def log(msg):
+    events.append(msg)
+
+# =====================================================================
+# JOGO
+# =====================================================================
+# TURNO DOS ZOMBIES: VOCÊS MEXEM OS BLOCOS. DOWN DURANTE A ESPERA = SB APANHADO
+def pause(bot):
+    print_board(bot)
+    print("  >>> MEXAM OS ZOMBIES AGORA{}. DOWN no EV3 = SB apanhado.".format(
+          " (ALARME: vao atras do SB)" if B.alarm else ""))
+    ev3.screen.draw_text(126, 108, "ZOMB")
+    waited = 0
+    while waited < config.TURN_DELAY:
+        if Button.DOWN in ev3.buttons.pressed():
+            while ev3.buttons.pressed():
+                wait(10)
+            return False
+        wait(50)
+        waited += 50
+    return True
+
+# CHEGOU A UMA CASA (FIM DO MOVIMENTO): LÊ O CHÃO, APANHA, ENTREGA NA MOTA
+def arrive(bot):
+    obj = floor_object()
+    got = B.see_floor(bot.pos(), obj, stop=True)
+    if got == "PECA":
+        log("Apanhou uma PECA em {} -> ALARME LIGADO (retirar cartolina vermelha)".format(bot.pos()))
+        pickup_animation()
+    elif got == "BALA":
+        log("Apanhou a BALA em {} (retirar cartolina azul)".format(bot.pos()))
+        pickup_animation()
+    delivered = B.at_bike(bot.pos())
+    if delivered:
+        log("Entregou {} peca(s) na MOTA ({}/{}) -> alarme desligado".format(
+            delivered, B.bike_parts, B.num_parts))
+    bot.show()
+
+# DEPOIS DE ATACAR: O OPERADOR CARREGA UP SE O ZOMBIE TINHA UMA PEÇA
+def ask_zombie_part():
+    ev3.screen.clear()
+    ev3.screen.print("ZOMBIE TINHA PECA?")
+    ev3.screen.print("UP: SIM")
+    ev3.screen.print("(espera = NAO)")
+    print("  >>> O zombie atacado tinha uma peca? UP no EV3 = SIM")
+    waited = 0
+    while waited < config.ZOMBIE_PART_ASK_MS:
+        if Button.UP in ev3.buttons.pressed():
+            while ev3.buttons.pressed():
+                wait(10)
+            return True
+        wait(50)
+        waited += 50
+    return False
+
+# ATAQUE DO SB (1 POR TURNO): ZOMBIE DETETADO AO LADO
+# COM BALA: PISTOLA (MATA). SEM BALA: NAVALHA (ATORDOA 2 TURNOS)
+def sb_attack(bot):
+    targets = B.attack_targets(bot.pos())
+    if not targets:
+        return False
+    target = targets[0]
+
+    # VIRA-SE PARA O ZOMBIE
+    d = (target[0] - bot.row, target[1] - bot.col)
+    for name in HEADINGS:
+        if DELTA[name] == d:
+            bot.face(name)
+    bot.show()
+
+    if B.has_bullet:
+        log("PISTOLA no zombie em {} (retirar o bloco)".format(target))
+        pistol_shot()
+        B.kill(target)
+    else:
+        log("NAVALHA no zombie em {} (fica 2 turnos parado)".format(target))
+        machete_lunge()
+        B.stun(target)
+    if ask_zombie_part():
+        B.take_part_from_zombie()
+        log("Recuperou a PECA do zombie -> ALARME LIGADO")
+        pickup_animation()
+    bot.show()
+    return True
+
+# DEMO: JOGO COMPLETO. O ROBÔ NÃO SABE ONDE ESTÃO AS PEÇAS, A BALA NEM OS ZOMBIES
+def test_demo_route():
+    global B
+    try:
+        random.seed(int(time.time()))           # EXPLORAÇÃO DIFERENTE A CADA JOGO
+    except Exception:
+        pass
+    B = brain.Brain(config.GRID_SIZE, config.START_POS, config.BIKE_POS, config.NUM_PARTS, random)
+    B.explore_far = getattr(config, "EXPLORE_TWO", True)     # 2 CASAS POR TURNO (RETO OU L)
+    bot = GridBot()
+    bot.show()
+    arrive(bot)                                 # OLHA PARA A CASA ONDE COMEÇA
+    if not pause(bot):                          # TEMPO PARA PREPARAR O TABULEIRO
+        B.lost = True
+    max_turns = config.GAME_MAX_TURNS
+
+    while not B.lost and B.turn < max_turns:
+        print()
+        print("-" * 15 + " VEZ DO ROBO (turno {}) ".format(B.turn + 1) + "-" * 15)
+        # 1) MOVIMENTO (0, 1 OU 2 CASAS, RETO OU L). USA A VOLTA DE 360º DO TURNO ANTERIOR:
+        #    OS ZOMBIES JÁ SE MEXERAM, POR ISSO EVITA AS CASAS À VOLTA DE ONDE ESTAVAM
+        B.scan_stale = True
+        before = bot.pos()
+        target = B.next_target(bot.pos())
+        bot.step_toward(target[0], target[1])
+        log("Objetivo {}: moveu-se {} -> {}".format(target, before, bot.pos())
+            if bot.pos() != before else "Objetivo {}: ficou parado".format(target))
+
+        # 2) O QUE HÁ NESTA CASA? (SENSOR DE COR)
+        arrive(bot)
+        if B.won:
+            break
+
+        # 3) RECONHECIMENTO NA CASA NOVA: VOLTA DE 360º (ONDE ESTÃO OS ZOMBIES AGORA?)
+        scan_zombies(bot)
+        B.scan_stale = False
+        bot.show()
+
+        # 4) ATAQUE: ZOMBIE AO LADO?
+        sb_attack(bot)
+
+        # 5) TURNO DOS ZOMBIES (VOCÊS MEXEM OS BLOCOS)
+        B.end_turn()
+        bot.show()
+        if not pause(bot):
+            B.lost = True
+
+    end_screen(bot)
+
+# ECRÃ DO FIM DO JOGO (CENTER PARA VOLTAR AO MENU)
+def end_screen(bot):
+    bot.show()
+    print_board(bot, "APANHADO" if B.lost else "MOTA CONSERTADA!" if B.won else "FIM")
+    if B.lost:
+        ev3.speaker.beep(200, 800)
+        ev3.screen.draw_text(126, 100, "APANHADO")
+    elif B.won:
+        ev3.speaker.beep(800, 500)
+        ev3.screen.draw_text(126, 100, "MOTA!")
+    else:
+        ev3.screen.draw_text(126, 100, "FIM")
+    while wait_for_button() != Button.CENTER:
+        pass
 
 # =====================================================================
 # TESTES
@@ -331,177 +673,66 @@ def test_turns():
         turn_right()
         wait(300)
 
-# CASA MAIS PERTO DO SB NUMA LISTA (None SE A LISTA ESTIVER VAZIA)
-def closest(positions):
-    best = None
-    for p in positions:
-        if best is None or g.dist(p, g.sb) < g.dist(best, g.sb):
-            best = p
-    return best
-
-# OBJETIVO DO SB: 1) PEÇA NO CHÃO MAIS PERTO  2) ZOMBIE COM PEÇA  3) MOTA
-def next_target():
-    p = closest(g.parts)
-    if p is not None:
-        return p
-    z = closest([z["pos"] for z in g.zombies if z["part"] is not None])
-    if z is not None:
-        return z                    # step_toward PÁRA AO LADO DELE
-    return config.BIKE_POS
-
-# MOSTRA A GRELHA NO PC (OUTPUT DO VS CODE, VIA BLUETOOTH)
-# R = ROBÔ, Z/z = ZOMBIE (NORMAL/ATORDOADO), P = PEÇA, B = BALA, M = MOTA
-# À DIREITA: ESTADO DO JOGO + O QUE ACONTECEU NO TURNO (COMO NO ECRÃ DO EV3)
-events = []         # MENSAGENS DO TURNO (MOSTRADAS NO PRÓXIMO TABULEIRO)
-
-def print_board(bot, title=""):
-    global events
-    n = config.GRID_SIZE
-    sep = "     " + "+-----" * n + "+"
-
-    # LINHAS DA GRELHA
-    grid = ["      " + "".join("   {}  ".format(c) for c in range(1, n + 1)), sep]
-    for r in range(1, n + 1):
-        line = "  {}  |".format(r)
-        for c in range(1, n + 1):
-            pos = (r, c)
-            ch = " "
-            if pos == config.BIKE_POS:
-                ch = "M"
-            if pos in g.parts:
-                ch = "P"
-            if pos == g.bullet:
-                ch = "B"
-            z = g.zombie_at(pos)
-            if z is not None:
-                ch = "z" if z["stun"] > 0 else "Z"
-            if pos == bot.pos():
-                ch = "R"
-            line += "  {}  |".format(ch)
-        grid.append(line)
-        grid.append(sep)
-
-    # PAINEL À DIREITA
-    info = [
-        "TURNO {}".format(g.turn),
-        "",
-        "SB:      ({},{})".format(bot.row, bot.col),
-        "VIRADO:  {}".format(bot.heading),
-        "PECAS:   {}".format(g.sb_parts),
-        "MOTA:    {}/{}".format(g.bike_parts, g.num_parts),
-        "BALA:    {}".format("SIM" if g.has_bullet else "NAO"),
-        "ALARME:  {}".format("LIGADO" if g.alarm else "-"),
-        "",
-    ]
-    info += ["> " + e for e in events]
-    events = []
-
-    print()
-    print("=" * 20 + " {} ".format(title if title else "TURNO {}".format(g.turn)) + "=" * 20)
-    for i in range(max(len(grid), len(info))):
-        left = grid[i] if i < len(grid) else ""
-        right = info[i] if i < len(info) else ""
-        print(left + " " * (50 - len(left)) + right)
-
-# GUARDA UMA MENSAGEM DO TURNO (APARECE À DIREITA DO PRÓXIMO TABULEIRO)
-def log(msg):
-    events.append(msg)
-
-# ESPERA ENTRE TURNOS (TEMPO PARA MEXER OS BLOCOS NA GRELHA)
-def pause(bot):
-    print_board(bot)
-    wait(config.TURN_DELAY)
-
-# TIRO DE PISTOLA (NÃO HÁ PISTOLA FÍSICA: SÓ SOM)
-def pistol_shot():
-    ev3.speaker.beep(1500, 80)
-    ev3.speaker.beep(300, 200)
-
-# ATAQUE DO SB (1 POR TURNO): ZOMBIE AO LADO
-# PREFERE O QUE TRAZ PEÇA; IGNORA ATORDOADOS SEM PEÇA (JÁ NÃO SE MEXEM)
-def sb_attack(bot):
-    target = None
-    for z in g.adjacent_zombies():
-        if z["part"] is None and z["stun"] > 0:
-            continue
-        if target is None or (z["part"] is not None and target["part"] is None):
-            target = z
-    if target is None:
-        return False
-
-    # VIRA-SE PARA O ZOMBIE
-    d = (target["pos"][0] - bot.row, target["pos"][1] - bot.col)
-    for name in HEADINGS:
-        if DELTA[name] == d:
-            bot.face(name)
+# TESTE DO CHEIRO: UMA VOLTA DE 360º EM (1,1) VIRADO A SUL. MOSTRA TUDO NO PC
+def test_scan():
+    global B
+    B = brain.Brain(config.GRID_SIZE, config.START_POS, config.BIKE_POS, config.NUM_PARTS)
+    bot = GridBot(pos=getattr(config, "SCAN_TEST_POS", config.START_POS))   # FINGE QUE ESTÁ NO MEIO
+    if ultra is None:
+        ev3.screen.clear()
+        ev3.screen.print("SEM ULTRASSONICO")
+        ev3.screen.print("ver porta no config")
+        wait(2000)
+        return
+    scan_zombies(bot)
     bot.show()
-
-    # PISTOLA SE O ZOMBIE TRAZ PEÇA E HÁ BALA; SENÃO NAVALHA
-    if target["part"] is not None and g.has_bullet:
-        log("PISTOLA no zombie em {}{}".format(target["pos"], " (tinha peca)" if target["part"] else ""))
-        pistol_shot()
-        g.pistol(target)
-    else:
-        log("NAVALHA no zombie em {}{}".format(target["pos"], " (tinha peca)" if target["part"] else ""))
-        machete_lunge()
-        g.machete(target)
-    bot.show()
-    return True
-
-# DEMO: JOGO POR TURNOS (APANHA AS PEÇAS, LEVA À MOTA, ZOMBIES MEXEM-SE A SEGUIR)
-def test_demo_route():
-    global g
-    g = new_game()                # NOVAS POSIÇÕES A CADA DEMO
-    bot = GridBot()
-    bot.sync()
-    bot.show()
-    pause(bot)                    # TEMPO PARA POR OS BLOCOS/PAPÉIS NA GRELHA
-    max_turns = getattr(config, "GAME_MAX_TURNS", 30)
-
-    while g.turn < max_turns:
-        # 1) TURNO DO ROBÔ: UM MOVIMENTO EM DIREÇÃO AO OBJETIVO + UM ATAQUE
-        before = (bot.pos(), g.sb_parts, g.has_bullet, g.bike_parts)
-        bot.step_toward(*next_target())
-        log("SB moveu-se {} -> {}".format(before[0], bot.pos()) if bot.pos() != before[0] else "SB ficou parado")
-        g.sb_arrived()                # ZOMBIE? BALA? PEÇA? MOTA?
-        if g.has_bullet and not before[2]:
-            log("Apanhou a BALA")
-        if g.sb_parts > before[1]:
-            log("Apanhou uma PECA -> ALARME LIGADO")
-        if g.bike_parts > before[3]:
-            log("Entregou pecas na MOTA ({}/{})".format(g.bike_parts, g.num_parts))
-        bot.show()
-        if g.lost or g.won:
-            break
-        sb_attack(bot)                # ZOMBIE AO LADO? ATACA
-
-        # 2) TURNO DOS ZOMBIES
-        zparts = [z["part"] for z in g.zombies]
-        g.zombies_turn()
-        for z, had in zip(g.zombies, zparts):
-            if z["part"] is not None and had is None:
-                log("Zombie em {} apanhou uma PECA".format(z["pos"]))
-        bot.show()
-        if g.lost:
-            break
-        pause(bot)
-
-    end_screen(bot)
-
-# ECRÃ DO FIM DO JOGO (CENTER PARA VOLTAR AO MENU)
-def end_screen(bot):
-    bot.show()
-    print_board(bot, "APANHADO" if g.lost else "MOTA CONSERTADA!" if g.won else "FIM")
-    if g.lost:
-        ev3.screen.draw_text(126, 108, "APANHADO")
-        ev3.speaker.beep(200, 800)
-    elif g.won:
-        ev3.screen.draw_text(126, 108, "MOTA!")
-        ev3.speaker.beep(800, 500)
-    else:
-        ev3.screen.draw_text(126, 108, "FIM")
+    print_board(bot, "TESTE CHEIRO")
     while wait_for_button() != Button.CENTER:
         pass
+
+# TESTE DA COR: MOSTRA O QUE O SENSOR VÊ (CENTER PARA SAIR)
+def test_color():
+    if color is None:
+        ev3.screen.clear()
+        ev3.screen.print("SEM SENSOR DE COR")
+        wait(2000)
+        return
+    last = None
+    while Button.CENTER not in ev3.buttons.pressed():
+        c = read_floor_color()
+        obj = floor_object()
+        ev3.screen.clear()
+        ev3.screen.print("Cor: " + color_name(c))
+        ev3.screen.print("Reflexao: {}".format(color.reflection()))
+        ev3.screen.print({"part": "PECA", "bullet": "BALA"}.get(obj, "nada"))
+        ev3.screen.print("CENTER: sair")
+        if color_name(c) != last:
+            print("COR: {} -> {}".format(color_name(c), {"part": "PECA", "bullet": "BALA"}.get(obj, "nada")))
+            last = color_name(c)
+        wait(150)
+    while ev3.buttons.pressed():
+        wait(10)
+
+# TESTE DO ULTRASSÓNICO PARADO: MOSTRA A DISTÂNCIA AO VIVO (CENTER PARA SAIR)
+def test_distance():
+    if ultra is None:
+        ev3.screen.clear()
+        ev3.screen.print("SEM ULTRASSONICO")
+        ev3.screen.print("ver porta no config")
+        wait(2000)
+        return
+    while Button.CENTER not in ev3.buttons.pressed():
+        d = ultra.distance()
+        real = d + config.ULTRA_OFFSET
+        ev3.screen.clear()
+        ev3.screen.print("Sensor: {} mm".format(d))
+        ev3.screen.print("Centro: {} mm".format(real))
+        ev3.screen.print("= {:.1f} casas".format(real / config.SQUARE_SIZE))
+        ev3.screen.print("CENTER: sair")
+        print("ULTRA: sensor={}mm  centro={}mm  ({:.1f} casas)".format(d, real, real / config.SQUARE_SIZE))
+        wait(300)
+    while ev3.buttons.pressed():
+        wait(10)
 
 # =====================================================================
 # MENU (BOTÕES DO EV3)
@@ -516,26 +747,48 @@ def wait_for_button():
             return btn
         wait(20)
 
+# MAIS TESTES (CENTER NO MENU PRINCIPAL). DEVOLVE True PARA SAIR DO PROGRAMA
+def more_menu():
+    while True:
+        ev3.screen.clear()
+        ev3.screen.print("UP: teste cor")
+        ev3.screen.print("LEFT: apanhar")
+        ev3.screen.print("RIGHT: distancia")
+        ev3.screen.print("DOWN: sair")
+        ev3.screen.print("CENTER: voltar")
+        btn = wait_for_button()
+        if btn == Button.UP:
+            test_color()
+        elif btn == Button.LEFT:
+            pickup_animation()
+        elif btn == Button.RIGHT:
+            test_distance()
+        elif btn == Button.DOWN:
+            return True
+        elif btn == Button.CENTER:
+            return False
+
 def menu():
     while True:
         ev3.screen.clear()
         ev3.screen.print("UP: 5 squares")
         ev3.screen.print("DOWN: 4x turn")
-        ev3.screen.print("LEFT: navalha")
-        ev3.screen.print("RIGHT: demo")
-        ev3.screen.print("CENTER: exit")
+        ev3.screen.print("LEFT: cheiro 360")
+        ev3.screen.print("RIGHT: jogo")
+        ev3.screen.print("CENTER: mais")
         btn = wait_for_button()
-        wait(500) 
+        wait(500)
         if btn == Button.UP:
             test_one_square()
         elif btn == Button.DOWN:
             test_turns()
         elif btn == Button.LEFT:
-            machete_attack()
+            test_scan()
         elif btn == Button.RIGHT:
             test_demo_route()
         elif btn == Button.CENTER:
-            break
+            if more_menu():
+                break
         ev3.speaker.beep()
 
 # SEM MOTORES: SÓ MOSTRA QUE O CÓDIGO CHEGOU AO BLOCO
@@ -552,7 +805,8 @@ def no_hardware_screen():
 # =====================================================================
 # MAIN
 # =====================================================================
-if HARDWARE_OK:
-    menu()
-else:
-    no_hardware_screen()
+if __name__ == "__main__":
+    if HARDWARE_OK:
+        menu()
+    else:
+        no_hardware_screen()
