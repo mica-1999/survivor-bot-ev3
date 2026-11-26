@@ -116,13 +116,13 @@ class Game:
         return True
 
     # DEPOIS DO MOVIMENTO DO SB: VÊ O QUE HÁ NA CASA ONDE CHEGOU
-    def sb_arrived(self, take_part=True):
+    def sb_arrived(self, take_part=True, take_bullet=True):
         # ENTROU NA CASA DE UM ZOMBIE: APANHADO
         if self.zombie_at(self.sb) is not None:
             self.lost = True
             return
         # BALA: SÓ O SB A APANHA (OS ZOMBIES IGNORAM)
-        if self.bullet is not None and self.sb == self.bullet:
+        if take_bullet and self.bullet is not None and self.sb == self.bullet:
             self.bullet = None
             self.has_bullet = True
         # PEÇA: LEVA OU IGNORA (FASE 1 LEVA SEMPRE)
