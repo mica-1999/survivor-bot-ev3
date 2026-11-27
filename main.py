@@ -253,6 +253,40 @@ def scan_zombies(bot):
     for z in B.zombies:
         log("Zombie em {}".format(z))
 
+# RECONHECIMENTO (BINÓCULOS): ESPREITA AS CASAS AO LADO (CIMA/BAIXO/ESQ/DIR) À PROCURA DE PEÇAS/BALA
+# SÓ ESPREITA CASAS DENTRO DA GRELHA, SEM ZOMBIE E AINDA NÃO VISTAS (PEEK_ALL = True: TAMBÉM AS JÁ VISTAS)
+# INCLINA-SE COMO NO ATAQUE (O SENSOR DE COR FICA POR CIMA DA CASA AO LADO) E VOLTA AO CENTRO
+def peek_around(bot):
+    if color is None:
+        return
+    start = HEADINGS.index(bot.heading)
+    for k in range(4):                          # SENTIDO HORÁRIO A PARTIR DE ONDE ESTÁ VIRADO
+        d = HEADINGS[(start + k) % 4]
+        sq = (bot.row + DELTA[d][0], bot.col + DELTA[d][1])
+        if not bot.inside(*sq) or sq in B.zombies:
+            continue
+        if sq in B.visited and not config.PEEK_ALL:
+            continue
+        bot.face(d)
+        if front_blocked():                     # ZOMBIE QUE A VOLTA NÃO VIU: NÃO SE INCLINA
+            B.zombies.add(sq)
+            log("Zombie em frente em {}: nao espreitou".format(sq))
+            continue
+        obj = lean_read()
+        B.see_floor(sq, obj, stop=False)
+        if obj is not None:
+            log("Binoculos: {} em {}".format("PECA" if obj == "part" else "BALA", sq))
+    bot.show()
+
+# INCLINA-SE PARA A CASA DA FRENTE, LÊ A COR E VOLTA
+def lean_read():
+    robot.straight(config.ATTACK_LUNGE)
+    robot.stop()
+    obj = floor_object()
+    robot.straight(-config.ATTACK_LUNGE)
+    robot.stop()
+    return obj
+
 # =====================================================================
 # ROBÔ COORDENADAS/MOVIMENTOS
 # =====================================================================
@@ -599,10 +633,14 @@ def test_demo_route():
         B.scan_stale = False
         bot.show()
 
-        # 4) ATAQUE: ZOMBIE AO LADO?
+        # 4) RECONHECIMENTO (BINÓCULOS): PEÇAS/BALA NAS CASAS AO LADO
+        if config.USE_PEEK:
+            peek_around(bot)
+
+        # 5) ATAQUE: ZOMBIE AO LADO?
         sb_attack(bot)
 
-        # 5) TURNO DOS ZOMBIES (VOCÊS MEXEM OS BLOCOS)
+        # 6) TURNO DOS ZOMBIES (VOCÊS MEXEM OS BLOCOS)
         bot.show()
         if not pause(bot):
             B.lost = True

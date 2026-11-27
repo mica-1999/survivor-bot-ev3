@@ -237,10 +237,11 @@ class Brain:
     def next_target(self, pos):
         if self.sb_parts > 0 and self.sb_parts + self.bike_parts >= self.num_parts:
             return self.bike
-        if self.parts_seen:
-            return self.closest(pos, self.parts_seen)
-        if self.bullet_seen is not None and not self.has_bullet:
-            return self.bullet_seen
+        parts = [p for p in self.parts_seen if p not in self.stunned]   # ZOMBIE ATORDOADO EM CIMA: JÁ O ATACOU
+        if parts:
+            return self.closest(pos, parts)
+        if self.bullet_seen is not None and not self.has_bullet and self.bullet_seen not in self.zombies:
+            return self.bullet_seen                 # ZOMBIE EM CIMA DA BALA: ESPERA QUE SAIA
         blk = self.blocked()                    # CASAS PROIBIDAS (UMA VEZ SÓ)
         unknown = []
         for r in range(1, self.size + 1):
@@ -257,8 +258,9 @@ class Brain:
             return self.closest(pos, unknown)
         if self.sb_parts > 0:
             return self.bike
-        if self.zombies:
-            return self.closest(pos, self.zombies)
+        awake = [z for z in self.zombies if z not in self.stunned]   # ATORDOADOS: JÁ OS ATACOU, NÃO TINHAM PEÇA
+        if awake:
+            return self.closest(pos, awake)
         # NADA PARA FAZER: ESQUECE O QUE VIU E VOLTA A EXPLORAR (PEÇAS PODEM TER MUDADO DE SÍTIO)
         self.visited = set([pos])
         return self.bike
