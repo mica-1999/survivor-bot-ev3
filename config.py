@@ -28,20 +28,13 @@ TURN_ACCEL = 80        # º/s²
 USE_GYRO = True
 GYRO_PORT = Port.S4
 GYRO_TOLERANCE = 1          # ERRO TOLERADO (º)
-GYRO_MAX_CORRECTIONS = 1    # Nº CORREÇÕES
 LEFT_TURN_TRIM = -2     # GRAUS A MENOS (VIRA ESQUERDA)
 RIGHT_TURN_TRIM = -2       # GRAUS A MENOS (VIRA DIREITA)
 
 # =====================================================================
 # SENSOR DE COR (alinhar linhas pretas + ver peças/bala no chão)
 # =====================================================================
-USE_COLOR_ALIGN = False
 COLOR_PORT = Port.S1
-COLOR_SENSOR_OFFSET = 95    # DISTANCIA RODA-COLORSENSOR
-BLACK_THRESHOLD = 50        # REFLEXÃO = LINHA PRETA (CALIBRAR DEPOIS)
-SEARCH_SPEED = 80           # VELOCIDADE PROCURA LINHA
-LINE_PAUSE = 1000           # PARAGEM NA LINHA PRETA (MS)
-
 USE_COLOR_ITEMS = True      # LÊ O CHÃO EM CADA CASA (PEÇAS / BALA)
 PART_COLOR = Color.RED      # CARTOLINA VERMELHA = PEÇA
 BULLET_COLOR = Color.BLUE   # CARTOLINA AZUL = BALA
@@ -86,7 +79,6 @@ GRID_SIZE = 6
 START_POS = (1, 1)
 START_HEADING = "SOUTH"     # SENTIDO ROBÔ INICIALMENTE
 MAX_STEP = 2                # MÁX CASAS / MOVIMENTO
-LIVE_UPDATE = True          # ATUALIZA CASAS NO ECRÃ (E LÊ O CHÃO DA CASA DO MEIO)
 TURN_DELAY = 5000           # ESPERA ENTRE TURNOS PARA MEXER OS ZOMBIES (MS)
 
 # =====================================================================
@@ -95,4 +87,3 @@ TURN_DELAY = 5000           # ESPERA ENTRE TURNOS PARA MEXER OS ZOMBIES (MS)
 BIKE_POS = (6, 6)
 NUM_PARTS = 2                       # Nº PEÇAS PARA CONSERTAR A MOTA
 GAME_MAX_TURNS = 60                 # LIMITE DE TURNOS DA DEMO
-ZOMBIE_PART_ASK_MS = 3000           # DEPOIS DE ATACAR: TEMPO PARA CARREGAR UP SE O ZOMBIE TINHA PEÇA

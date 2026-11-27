@@ -6,17 +6,17 @@
 # =====================================================================
 import math
 
-# 8 DIREÇÕES A CADA 45º, NO SENTIDO HORÁRIO A PARTIR DO NORTE (↑ ↗ → ↘ ↓ ↙ ← ↖)
+# 8 DIREÇÕES DO CHEIRO A CADA 45º (↑ ↗ → ↘ ↓ ↙ ← ↖): ÂNGULO -> CASA RETA OU DIAGONAL
 DIRS8 = [(-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1)]
-
 
 class Brain:
     # -----------------------------------------------------------------
     # INÍCIO: NÃO SABE NADA ALÉM DA SUA CASA E DA MOTA
     # -----------------------------------------------------------------
-    def __init__(self, grid_size=6, start=(1, 1), bike=(6, 6), num_parts=2, rng=None):
+    def __init__(self, grid_size=6, bike=(6, 6), num_parts=2, rng=None):
         self.size = grid_size
         self.rng = rng
+
         # EXPLORAÇÃO: NO INÍCIO SORTEIA SE VARRE O TABULEIRO "POR LINHAS" OU "POR COLUNAS"
         # E DEPOIS MANTÉM (À SORTE A CADA CASA DEIXA BURACOS PARA TRÁS E PERDE MAIS JOGOS)
         self.rows_first = True if rng is None else rng.randint(0, 1) == 1
@@ -27,11 +27,11 @@ class Brain:
 
         # MAPA QUE ELE VAI CONSTRUINDO
         self.visited = set()            # CASAS ONDE O SENSOR DE COR JÁ OLHOU
-        self.parts_seen = set()         # PEÇAS VISTAS AO PASSAR (AINDA NO CHÃO)
-        self.bullet_seen = None         # BALA VISTA AO PASSAR (AINDA NO CHÃO)
+        self.parts_seen = set()         # PEÇAS VISTAS SEM PARAR -> PRIORIDADE: VOLTA PARA AS APANHAR
+        self.bullet_seen = None         # BALA VISTA SEM PARAR -> VOLTA PARA A APANHAR (DEPOIS DAS PEÇAS)
         self.zombies = set()            # ZOMBIES DA ÚLTIMA VOLTA DE 360º (+ ATORDOADOS)
         self.stunned = {}               # CASA -> TURNOS QUE AINDA FICA ATORDOADO
-        self.smell = (0, 0)             # CHEIRO: (ZOMBIES A 1 CASA, ZOMBIES A 2 CASAS)
+        self.smell = (0, 0)             # CHEIRO DO ENUNCIADO: (ZOMBIES A 1 CASA, A 2 CASAS) -> SÓ PARA MOSTRAR NO OUTPUT
 
         # INVENTÁRIO E ESTADO
         self.sb_parts = 0               # PEÇAS QUE TRAZ
@@ -52,8 +52,7 @@ class Brain:
     def dist(a, b):
         return abs(a[0] - b[0]) + abs(a[1] - b[1])
 
-    # CASA MAIS PERTO NUMA LISTA. EMPATE: SEGUE A VARRIDELA SORTEADA NO INÍCIO
-    # (POR LINHAS: A DE LINHA MAIS PEQUENA; POR COLUNAS: A DE COLUNA MAIS PEQUENA)
+    # CASA MAIS PERTO DA LISTA. EMPATE: DESEMPATA POR LINHAS OU COLUNAS (SORTEADO NO INÍCIO)
     def closest(self, pos, squares):
         best = None
         for sq in squares:
@@ -94,11 +93,6 @@ class Brain:
             if not self.has_bullet:
                 self.bullet_seen = pos
             return None
-        # NADA NO CHÃO: SE ACHAVA QUE HAVIA ALGO AQUI, JÁ NÃO HÁ (UM ZOMBIE LEVOU)
-        self.parts_seen.discard(pos)
-        if self.bullet_seen == pos:
-            self.bullet_seen = None
-        return None
 
     # NA MOTA COM PEÇAS: ENTREGA -> DESLIGA O ALARME. DEVOLVE QUANTAS ENTREGOU
     def at_bike(self, pos):
@@ -113,12 +107,10 @@ class Brain:
         return n
 
     # -----------------------------------------------------------------
-    # ULTRASSÓNICO: VOLTA DE 360º -> CASAS COM ZOMBIES
-    # readings = [(ÂNGULO DO GYRO, DISTÂNCIA MM), ...] (ÂNGULO 0 = PARA ONDE ESTAVA VIRADO)
-    # SÓ ACEITA LEITURAS PERTO DAS 8 DIREÇÕES (±window) E À DISTÂNCIA CERTA (±tol):
-    #   RETO:     1 CASA = 1 x square   | 2 CASAS = 2 x square
-    #   DIAGONAL: 1,41 x square (CONTA COMO 2 CASAS DE DISTÂNCIA)
-    # offset = DISTÂNCIA DO CENTRO DO ROBÔ À FACE DO SENSOR + METADE DO ZOMBIE
+    # CHEIRO: TRADUZ AS LEITURAS DA VOLTA DE 360º EM CASAS COM ZOMBIES
+    # CADA LEITURA (ÂNGULO, DISTÂNCIA) -> DIREÇÃO (8) + Nº DE CASAS (1, 2 OU DIAGONAL) -> 1 VOTO NESSA CASA
+    # IGNORA LEITURAS FORA DAS 8 DIREÇÕES, À DISTÂNCIA ERRADA OU FORA DO TABULEIRO
+    # SÓ É ZOMBIE SE A CASA TIVER >= min_hits VOTOS (1 OU 2 = ECO/RUÍDO)
     # -----------------------------------------------------------------
     def zombies_from_scan(self, pos, heading_deg, readings, square=250, offset=100,
                           window=15, tol=70, min_hits=2):
@@ -177,6 +169,7 @@ class Brain:
     # -----------------------------------------------------------------
     # ATAQUES
     # -----------------------------------------------------------------
+
     # ZOMBIES AO LADO QUE VALE A PENA ATACAR (ATORDOADOS JÁ NÃO SE MEXEM)
     def attack_targets(self, pos):
         out = []
@@ -193,13 +186,13 @@ class Brain:
     def kill(self, z):
         self.has_bullet = False
         self.zombies.discard(z)
-        if z in self.stunned:
-            del self.stunned[z]
+        self.stunned.pop(z, None)       # SE ESTAVA ATORDOADO, SAI TAMBÉM
 
     # O ZOMBIE ATACADO TINHA UMA PEÇA -> PASSA PARA O SB (ALARME LIGA)
-    def take_part_from_zombie(self):
+    def take_part_from_zombie(self, z):
         self.sb_parts += 1
         self.alarm = True
+        self.parts_seen.discard(z)      # A PEÇA QUE TINHA VISTO NESTA CASA ERA ESTA
 
     # FIM DO TURNO (DEPOIS DOS ZOMBIES): DESCONTA O ATORDOAMENTO
     def end_turn(self):
@@ -209,11 +202,13 @@ class Brain:
             if self.stunned[z] <= 0:
                 del self.stunned[z]
 
-    # CASAS A 2 DE DISTÂNCIA (RETO OU L) QUE AINDA NÃO VIU, SEM ZOMBIES NO CAMINHO.
-    # SE HOUVER, PREFERE AS QUE TAMBÉM TÊM A CASA DO MEIO / ESQUINA POR VER (VÊ 2 CASAS NOVAS)
+    # EXPLORAR 2 CASAS NUM TURNO (RETO OU L), SEM ZOMBIES NO CAMINHO
+    # best = O CAMINHO TAMBÉM PASSA POR CASA NOVA (DESCOBRE 2) | ok = SÓ O DESTINO É NOVO (DESCOBRE 1)
+    # DEVOLVE best SE HOUVER, SENÃO ok, SENÃO [] (AÍ VAI À CASA DESCONHECIDA MAIS PERTO)
     def two_step_targets(self, pos, unknown):
-        best = []
-        ok = []
+        blk = self.blocked()                                  # CASAS PROIBIDAS (UMA VEZ SÓ)
+        best = []                                             # DESCOBRE 2 CASAS NOVAS
+        ok = []                                               # DESCOBRE 1 CASA NOVA
         for end in unknown:
             dr, dc = end[0] - pos[0], end[1] - pos[1]
             if abs(dr) + abs(dc) != 2:
@@ -222,7 +217,7 @@ class Brain:
                 mids = [(pos[0] + dr // 2, pos[1] + dc // 2)]
             else:                                             # L: 2 ESQUINAS POSSÍVEIS
                 mids = [(pos[0] + dr, pos[1]), (pos[0], pos[1] + dc)]
-            free = [m for m in mids if m not in self.blocked()]
+            free = [m for m in mids if m not in blk]
             if not free:
                 continue
             ok.append(end)
@@ -246,11 +241,12 @@ class Brain:
             return self.closest(pos, self.parts_seen)
         if self.bullet_seen is not None and not self.has_bullet:
             return self.bullet_seen
+        blk = self.blocked()                    # CASAS PROIBIDAS (UMA VEZ SÓ)
         unknown = []
         for r in range(1, self.size + 1):
             for c in range(1, self.size + 1):
                 sq = (r, c)
-                if sq not in self.visited and sq not in self.blocked() and sq != pos:
+                if sq not in self.visited and sq not in blk and sq != pos:
                     unknown.append(sq)
         if unknown:
             if self.explore_far:

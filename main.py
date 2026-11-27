@@ -7,7 +7,7 @@ from pybricks.tools import wait
 import config
 import brain                      # O QUE O ROBÔ SABE DO TABULEIRO (SÓ O QUE OS SENSORES DESCOBREM)
 import os, time
-import urandom as random          # NÚMEROS ALEATÓRIOS (EMPATES NA EXPLORAÇÃO)
+import urandom as random
 
 # =====================================================================
 # ARRANQUE
@@ -49,7 +49,7 @@ if config.USE_MACHETE:
 
 # SENSOR DE COR
 color = None
-if config.USE_COLOR_ALIGN or config.USE_COLOR_ITEMS:
+if config.USE_COLOR_ITEMS:
     try:
         color = ColorSensor(config.COLOR_PORT)
     except OSError:
@@ -66,40 +66,15 @@ if config.USE_ULTRA:
 # =====================================================================
 # MOVIMENTO BÁSICO
 # =====================================================================
-# ANDA 1 CASA USANDO A LINHA PRETA COMO REFERÊNCIA
-def drive_one_square_aligned():
-    robot.reset()
-    robot.drive(config.SEARCH_SPEED, 0)
-
-    # ANDA ATÉ VER A LINHA PRETA
-    while color.reflection() >= config.BLACK_THRESHOLD and robot.distance() < config.SQUARE_SIZE:
-        wait(5)
-    robot.stop()
-    print("Parou: reflexao={} distancia={}mm".format(color.reflection(), robot.distance()))
-    wait(config.LINE_PAUSE)                 # PÁRA UM BOCADO NA LINHA (PARA SE VER)
-
-    if robot.distance() < config.SQUARE_SIZE:
-        # VIU A LINHA: DAQUI ATÉ AO CENTRO DA PRÓXIMA CASA
-        robot.straight(config.SQUARE_SIZE // 2 + config.COLOR_SENSOR_OFFSET)
-    else:
-        # NÃO VIU A LINHA (SEGURANÇA): COMPLETA A CASA SÓ PELA DISTÂNCIA
-        robot.straight(config.SQUARE_SIZE - robot.distance())
-    robot.stop()
-
-# ANDA N CASAS (NEGATIVO = TRÁS). COM ALINHAMENTO LIGADO, ALINHA EM CADA LINHA
+# ANDA N CASAS (SÓ PELA DISTÂNCIA)
 def drive_squares(n=1):
-    if not config.USE_COLOR_ALIGN or color is None or n <= 0:
-        robot.straight(n * config.SQUARE_SIZE)
-        robot.stop()
-        return
-    for _ in range(n):
-        drive_one_square_aligned()
+    robot.straight(n * config.SQUARE_SIZE)
+    robot.stop()
 
 # =====================================================================
 # VIRAR
 # =====================================================================
-
-# VIRA "angle" GRAUS (+ DIREITA / - ESQUERDA), COM CORREÇÃO DO GYRO
+# VIRA "angle" GRAUS (+ DIREITA / - ESQUERDA). O GYRO CORRIGE O ERRO NO FIM
 def turn_degrees(angle):
     if not config.USE_GYRO:
         robot.turn(angle)
@@ -108,13 +83,9 @@ def turn_degrees(angle):
     gyro.reset_angle(0)
     robot.turn(angle)
     robot.stop()
-
-    # CORREÇÃO COM O GYRO (Nº DE CORREÇÕES NO CONFIG)
-    for _ in range(config.GYRO_MAX_CORRECTIONS):
-        wait(300)
-        error = angle - gyro.angle()
-        if abs(error) <= config.GYRO_TOLERANCE:
-            break
+    wait(300)
+    error = angle - gyro.angle()
+    if abs(error) > config.GYRO_TOLERANCE:
         robot.turn(error)
         robot.stop()
 
@@ -139,17 +110,23 @@ def machete_attack():
         wait(1500)
         return
     for _ in range(config.MACHETE_HITS):
-        machete.run_target(config.MACHETE_SPEED, config.MACHETE_ANGLE)   # DESCE
+        machete.run_target(config.MACHETE_SPEED, config.MACHETE_ANGLE)   # SOBE
         ev3.speaker.beep(1000, 30)                                       # BOOM
-        machete.run_target(config.MACHETE_SPEED, 0)                      # SOBE
+        machete.run_target(config.MACHETE_SPEED, 0)                      # DESCE (GOLPE)
 
-# ATAQUE NO JOGO: AVANÇA ATÉ PERTO DA LINHA, GOLPE, VOLTA AO CENTRO DA CASA
-def machete_lunge():
+# ATAQUE NO JOGO: AVANÇA PARA A CASA DO ZOMBIE, VÊ SE ELE TEM PEÇA (CARTOLINA VERMELHA DEBAIXO DELE),
+# ATACA (NAVALHA OU PISTOLA) E VOLTA AO CENTRO DA CASA. DEVOLVE True SE O ZOMBIE TINHA PEÇA
+def attack_lunge(use_pistol):
     robot.straight(config.ATTACK_LUNGE)
     robot.stop()
-    machete_attack()
+    had_part = floor_object() == "part"     # VERMELHO DEBAIXO DO ZOMBIE = ELE TEM UMA PEÇA
+    if use_pistol:
+        pistol_shot()
+    else:
+        machete_attack()
     robot.straight(-config.ATTACK_LUNGE)
     robot.stop()
+    return had_part
 
 # APANHAR PEÇA/BALA: BRAÇO SOBE DEVAGAR E VOLTA + SONS (DIFERENTE DO ATAQUE)
 def pickup_animation():
@@ -213,7 +190,7 @@ def floor_object():
         return "bullet"
     return None
 
-# ÂNGULO PARA A VOLTA DE 360º (GYRO SE HOUVER, SENÃO AS RODAS)
+# ÂNGULO PARA A VOLTA DE 360º
 def spin_reset():
     if gyro is not None:
         gyro.reset_angle(0)
@@ -312,7 +289,12 @@ class GridBot:
             horiz = "EAST" if dc > 0 else "WEST"
             orders = [(vert, horiz), (horiz, vert)]
             if random.randint(0, 1):
-                orders.reverse()            # QUAL DAS DUAS ESQUINAS: À SORTE
+                orders.reverse()            # EMPATE: À SORTE
+            # PREFERE A ESQUINA QUE AINDA NÃO VIU (MESMO MOVIMENTO, VÊ MAIS UMA CASA NOVA)
+            if B is not None:
+                first_corner = (self.row + DELTA[orders[0][0]][0], self.col + DELTA[orders[0][0]][1])
+                if first_corner in B.visited:
+                    orders.reverse()
             for first, second in orders:
                 if self.l_move(first, second):
                     return True
@@ -327,6 +309,12 @@ class GridBot:
             n = self.free_steps(d, min(config.MAX_STEP, dist))
             if n > 0:
                 return self.step(d, n)
+        # ALVO NA MESMA LINHA/COLUNA MAS ZOMBIE NO MEIO: DÁ 1 PASSO PARA O LADO (CONTORNA)
+        if B is not None and abs(dr) + abs(dc) >= 2 and (row, col) not in B.zombies:
+            side = ["NORTH", "SOUTH"] if dr == 0 else ["EAST", "WEST"] if dc == 0 else []
+            for d in side:
+                if self.inside(self.row + DELTA[d][0], self.col + DELTA[d][1]) and self.free_steps(d, 1) == 1:
+                    return self.step(d, 1)
         return False                        # BLOQUEADO (OU JÁ AO LADO DO ZOMBIE ALVO)
 
     # VERIFICA SE A CASA ESTÁ DENTRO DA GRELHA (1 = DENTRO, 0 = FORA).
@@ -398,38 +386,32 @@ class GridBot:
             turn_left()
         self.heading = target
 
-    # MOVE N CASAS NUMA DIREÇÃO (SÓ ACEITA 1..MAX_STEP)
-    # NA CASA DO MEIO LÊ O CHÃO (FICA A SABER O QUE LÁ ESTÁ, MAS NÃO APANHA)
+    # MOVE N CASAS NUMA DIREÇÃO (1 OU 2), CASA A CASA:
+    # ANTES DE CADA CASA OLHA EM FRENTE (PARA-CHOQUES); NA CASA DO MEIO LÊ O CHÃO (SÓ FICA A SABER)
     def step(self, direction, n=1):
         if not 1 <= n <= config.MAX_STEP:
             ev3.speaker.beep(200, 300)      # RECUSADO: BEEP GRAVE
             return False
         dr, dc = DELTA[direction]
-        new_r, new_c = self.row + dr * n, self.col + dc * n     # CALCULA O DESTINO
-        if not self.inside(new_r, new_c):
+        if not self.inside(self.row + dr * n, self.col + dc * n):
             ev3.speaker.beep(200, 300)      # FORA DA GRELHA: BEEP GRAVE
             return False
         self.face(direction)
-        if config.LIVE_UPDATE:
-            for i in range(n):              # ANDA CASA A CASA E ATUALIZA O ECRÃ
-                ahead = (self.row + dr, self.col + dc)
-                if B is not None and front_blocked():
-                    B.zombies.add(ahead)    # ZOMBIE MESMO EM FRENTE: PÁRA AQUI
-                    log("Zombie em frente em {}: parou".format(ahead))
-                    self.show()
-                    return i > 0
-                drive_squares(1)
-                self.row += dr
-                self.col += dc
-                if i < n - 1 and B is not None:
-                    obj = floor_object()    # CASA DO MEIO: SÓ OLHA
-                    B.see_floor(self.pos(), obj, stop=False)
-                    if obj is not None:
-                        log("Viu {} em {} (sem parar)".format("PECA" if obj == "part" else "BALA", self.pos()))
+        for i in range(n):
+            ahead = (self.row + dr, self.col + dc)
+            if B is not None and front_blocked():
+                B.zombies.add(ahead)        # ZOMBIE MESMO EM FRENTE: PÁRA AQUI
+                log("Zombie em frente em {}: parou".format(ahead))
                 self.show()
-        else:
-            drive_squares(n)                # ANDA TUDO DE UMA VEZ
-            self.row, self.col = new_r, new_c
+                return i > 0
+            drive_squares(1)
+            self.row += dr
+            self.col += dc
+            if i < n - 1 and B is not None:
+                obj = floor_object()        # CASA DO MEIO: SÓ OLHA
+                B.see_floor(self.pos(), obj, stop=False)
+                if obj is not None:
+                    log("Viu {} em {} (sem parar)".format("PECA" if obj == "part" else "BALA", self.pos()))
             self.show()
         return True                         # MOVIMENTO FEITO
 
@@ -517,7 +499,7 @@ def log(msg):
 # =====================================================================
 # JOGO
 # =====================================================================
-# TURNO DOS ZOMBIES: VOCÊS MEXEM OS BLOCOS. DOWN DURANTE A ESPERA = SB APANHADO
+# TURNO DOS ZOMBIES: MEXER OS BLOCOS. DOWN DURANTE A ESPERA = SB APANHADO
 def pause(bot):
     print_board(bot)
     print("  >>> MEXAM OS ZOMBIES AGORA{}. DOWN no EV3 = SB apanhado.".format(
@@ -549,23 +531,6 @@ def arrive(bot):
             delivered, B.bike_parts, B.num_parts))
     bot.show()
 
-# DEPOIS DE ATACAR: O OPERADOR CARREGA UP SE O ZOMBIE TINHA UMA PEÇA
-def ask_zombie_part():
-    ev3.screen.clear()
-    ev3.screen.print("ZOMBIE TINHA PECA?")
-    ev3.screen.print("UP: SIM")
-    ev3.screen.print("(espera = NAO)")
-    print("  >>> O zombie atacado tinha uma peca? UP no EV3 = SIM")
-    waited = 0
-    while waited < config.ZOMBIE_PART_ASK_MS:
-        if Button.UP in ev3.buttons.pressed():
-            while ev3.buttons.pressed():
-                wait(10)
-            return True
-        wait(50)
-        waited += 50
-    return False
-
 # ATAQUE DO SB (1 POR TURNO): ZOMBIE DETETADO AO LADO
 # COM BALA: PISTOLA (MATA). SEM BALA: NAVALHA (ATORDOA 2 TURNOS)
 def sb_attack(bot):
@@ -583,15 +548,15 @@ def sb_attack(bot):
 
     if B.has_bullet:
         log("PISTOLA no zombie em {} (retirar o bloco)".format(target))
-        pistol_shot()
+        had_part = attack_lunge(True)
         B.kill(target)
     else:
         log("NAVALHA no zombie em {} (fica 2 turnos parado)".format(target))
-        machete_lunge()
+        had_part = attack_lunge(False)
         B.stun(target)
-    if ask_zombie_part():
-        B.take_part_from_zombie()
-        log("Recuperou a PECA do zombie -> ALARME LIGADO")
+    if had_part:
+        B.take_part_from_zombie(target)
+        log("O zombie tinha uma PECA -> recuperou-a, ALARME LIGADO (retirar cartolina vermelha)")
         pickup_animation()
     bot.show()
     return True
@@ -603,7 +568,7 @@ def test_demo_route():
         random.seed(int(time.time()))           # EXPLORAÇÃO DIFERENTE A CADA JOGO
     except Exception:
         pass
-    B = brain.Brain(config.GRID_SIZE, config.START_POS, config.BIKE_POS, config.NUM_PARTS, random)
+    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS, random)
     B.explore_far = getattr(config, "EXPLORE_TWO", True)     # 2 CASAS POR TURNO (RETO OU L)
     bot = GridBot()
     bot.show()
@@ -638,10 +603,10 @@ def test_demo_route():
         sb_attack(bot)
 
         # 5) TURNO DOS ZOMBIES (VOCÊS MEXEM OS BLOCOS)
-        B.end_turn()
         bot.show()
         if not pause(bot):
             B.lost = True
+        B.end_turn()                    # FIM DO TURNO: DESCONTA O ATORDOAMENTO
 
     end_screen(bot)
 
@@ -673,10 +638,10 @@ def test_turns():
         turn_right()
         wait(300)
 
-# TESTE DO CHEIRO: UMA VOLTA DE 360º EM (1,1) VIRADO A SUL. MOSTRA TUDO NO PC
+# TESTE DO CHEIRO: UMA VOLTA DE 360º EM SCAN_TEST_POS (CONFIG). MOSTRA TUDO NO PC
 def test_scan():
     global B
-    B = brain.Brain(config.GRID_SIZE, config.START_POS, config.BIKE_POS, config.NUM_PARTS)
+    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
     bot = GridBot(pos=getattr(config, "SCAN_TEST_POS", config.START_POS))   # FINGE QUE ESTÁ NO MEIO
     if ultra is None:
         ev3.screen.clear()
@@ -700,7 +665,7 @@ def test_color():
     last = None
     while Button.CENTER not in ev3.buttons.pressed():
         c = read_floor_color()
-        obj = floor_object()
+        obj = "part" if c == config.PART_COLOR else "bullet" if c == config.BULLET_COLOR else None
         ev3.screen.clear()
         ev3.screen.print("Cor: " + color_name(c))
         ev3.screen.print("Reflexao: {}".format(color.reflection()))
