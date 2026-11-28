@@ -1,6 +1,6 @@
 #!/usr/bin/env pybricks-micropython
 from pybricks.hubs import EV3Brick
-from pybricks.ev3devices import Motor, GyroSensor, ColorSensor, UltrasonicSensor
+from pybricks.ev3devices import Motor, GyroSensor, ColorSensor, UltrasonicSensor, TouchSensor
 from pybricks.parameters import Button, Color
 from pybricks.robotics import DriveBase
 from pybricks.tools import wait
@@ -62,6 +62,13 @@ if config.USE_ULTRA:
         ultra = UltrasonicSensor(config.ULTRA_PORT)
     except OSError:
         ultra = None
+
+# SENSOR DE TOQUE (BOTÃO PARA COMEÇAR O JOGO)
+touch = None
+try:
+    touch = TouchSensor(config.TOUCH_PORT)
+except Exception:
+    touch = None
 
 # =====================================================================
 # MOVIMENTO BÁSICO
@@ -133,9 +140,9 @@ def pickup_animation():
     ev3.speaker.beep(600, 80)
     ev3.speaker.beep(900, 80)
     if machete is not None:
-        machete.run_target(config.PICKUP_SPEED, config.PICKUP_ANGLE)
+        machete.run_target(config.PICKUP_SPEED, config.PICKUP_ANGLE)          # SOBE
         wait(300)
-        machete.run_target(config.PICKUP_SPEED, 0)
+        machete.run_target(config.PICKUP_RETURN_SPEED, 0)                     # VOLTA
     ev3.speaker.beep(1200, 150)
 
 # TIRO DE PISTOLA (NÃO HÁ PISTOLA FÍSICA: SÓ SOM)
@@ -190,15 +197,12 @@ def floor_object():
         return "bullet"
     return None
 
-# ÂNGULO PARA A VOLTA DE 360º
+# ÂNGULO PARA A VOLTA DE 360º (PELAS RODAS: NÃO DEPENDE DO GYRO)
 def spin_reset():
-    if gyro is not None:
-        gyro.reset_angle(0)
-    else:
-        robot.reset()
+    robot.reset()
 
 def spin_angle():
-    return gyro.angle() if gyro is not None else robot.angle()
+    return robot.angle()
 
 # CHEIRO: DÁ UMA VOLTA DE 360º A LER O ULTRASSÓNICO -> [(ÂNGULO, DISTÂNCIA), ...]
 def spin_scan():
@@ -206,16 +210,19 @@ def spin_scan():
     if ultra is None:
         return readings
     spin_reset()
-    while spin_angle() < 360:
+    limit = int(360 * 1000 / config.SCAN_RATE * 1.5)    # TEMPO MÁXIMO (MS): 1,5x O NORMAL
+    t = 0
+    while abs(spin_angle()) < 360 and t < limit:
         robot.drive(0, config.SCAN_RATE)
         d = ultra.distance()
         if d < config.SCAN_MAX_MM:
-            readings.append((spin_angle(), d))
+            readings.append((abs(spin_angle()), d))
         wait(config.SCAN_POLL_MS)
+        t += config.SCAN_POLL_MS
     robot.stop()
     wait(300)
-    error = 360 - spin_angle()                  # VOLTA À DIREÇÃO EM QUE ESTAVA
-    if abs(error) > config.GYRO_TOLERANCE:
+    error = 360 - abs(spin_angle())             # VOLTA À DIREÇÃO EM QUE ESTAVA
+    if config.GYRO_TOLERANCE < abs(error) <= 30:   # SÓ CORRIGE ERROS PEQUENOS (NUNCA OUTRA VOLTA)
         robot.turn(error)
         robot.stop()
     return readings
@@ -533,21 +540,29 @@ def log(msg):
 # =====================================================================
 # JOGO
 # =====================================================================
-# TURNO DOS ZOMBIES: MEXER OS BLOCOS. DOWN DURANTE A ESPERA = SB APANHADO
+# TURNO DOS ZOMBIES: MEXER OS BLOCOS E CARREGAR NO TOQUE PARA CONTINUAR. DOWN = SB APANHADO
+# (SEM SENSOR DE TOQUE: ESPERA TURN_DELAY)
 def pause(bot):
     print_board(bot)
-    print("  >>> MEXAM OS ZOMBIES AGORA{}. DOWN no EV3 = SB apanhado.".format(
+    print("  >>> MEXAM OS ZOMBIES{}. TOQUE = continuar, DOWN = SB apanhado.".format(
           " (ALARME: vao atras do SB)" if B.alarm else ""))
     ev3.screen.draw_text(126, 108, "ZOMB")
+    ev3.speaker.beep(500, 100)                  # BEEP: PODEM MEXER OS ZOMBIES
     waited = 0
-    while waited < config.TURN_DELAY:
+    while True:
         if Button.DOWN in ev3.buttons.pressed():
             while ev3.buttons.pressed():
                 wait(10)
             return False
+        if touch is not None and touch.pressed():
+            while touch.pressed():
+                wait(10)
+            ev3.speaker.beep(800, 100)          # BEEP: ROBÔ CONTINUA
+            return True
+        if touch is None and waited >= config.TURN_DELAY:
+            return True
         wait(50)
         waited += 50
-    return True
 
 # CHEGOU A UMA CASA (FIM DO MOVIMENTO): LÊ O CHÃO, APANHA, ENTREGA NA MOTA
 def arrive(bot):
@@ -676,6 +691,20 @@ def test_turns():
         turn_right()
         wait(300)
 
+# TESTE DO ATAQUE: ZOMBIE NA CASA DA FRENTE. INCLINA-SE, VÊ SE TEM PEÇA, ATACA E VOLTA
+def test_attack():
+    ev3.screen.clear()
+    ev3.screen.print("Ataque...")
+    had_part = attack_lunge(False)              # False = NAVALHA (True = PISTOLA)
+    print("TESTE ATAQUE: zombie {}".format("TINHA PECA (verde)" if had_part else "sem peca"))
+    if had_part:
+        pickup_animation()
+    ev3.screen.clear()
+    ev3.screen.print("Tinha peca!" if had_part else "Sem peca")
+    ev3.screen.print("CENTER: sair")
+    while wait_for_button() != Button.CENTER:
+        pass
+
 # TESTE DO CHEIRO: UMA VOLTA DE 360º EM SCAN_TEST_POS (CONFIG). MOSTRA TUDO NO PC
 def test_scan():
     global B
@@ -692,6 +721,51 @@ def test_scan():
     print_board(bot, "TESTE CHEIRO")
     while wait_for_button() != Button.CENTER:
         pass
+
+# TESTE DO SCAN AO DETALHE: VOLTA DE 360º E MOSTRA NO PC QUE LEITURAS CAÍRAM EM QUE CASA (VOTOS)
+def test_scan_detail():
+    global B
+    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
+    bot = GridBot(pos=getattr(config, "SCAN_TEST_POS", config.START_POS))
+    if ultra is None:
+        ev3.screen.clear()
+        ev3.screen.print("SEM ULTRASSONICO")
+        wait(2000)
+        return
+    ev3.screen.clear()
+    ev3.screen.print("A fazer scan...")
+    readings = spin_scan()
+    heading = HEADING_DEG[bot.heading]
+    votes = {}
+    print()
+    print("===== SCAN AO DETALHE em {} ({} leituras) =====".format(bot.pos(), len(readings)))
+    for a, d in readings:
+        sq = B.zombies_from_scan(bot.pos(), heading, [(a, d)], config.SQUARE_SIZE,
+                                 config.ULTRA_OFFSET, config.SCAN_WINDOW, config.SCAN_TOL, 1)
+        if sq:
+            sq = list(sq)[0]
+            votes[sq] = votes.get(sq, 0) + 1
+            print("  ang {:4d}  centro {:4d}mm -> casa {}".format(int((heading + a) % 360), int(d + config.ULTRA_OFFSET), sq))
+    print("----- VOTOS (precisa de {}) -----".format(config.SCAN_MIN_HITS))
+    for sq in sorted(votes):
+        print("  {}: {} votos {}".format(sq, votes[sq], "-> ZOMBIE" if votes[sq] >= config.SCAN_MIN_HITS else ""))
+    found = set(sq for sq in votes if votes[sq] >= config.SCAN_MIN_HITS)
+    B.set_scan(bot.pos(), found)
+    bot.show()
+    print_board(bot, "SCAN AO DETALHE")
+    while wait_for_button() != Button.CENTER:
+        pass
+
+# TESTE DOS BINÓCULOS: ESPREITA AS 4 CASAS AO LADO DE SCAN_TEST_POS (SEM VOLTA DE 360º)
+def test_peek():
+    global B
+    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
+    bot = GridBot(pos=getattr(config, "SCAN_TEST_POS", config.START_POS))   # FINGE QUE ESTÁ NO MEIO
+    peek_around(bot)
+    print_board(bot, "TESTE BINOCULOS")
+    while wait_for_button() != Button.CENTER:
+        pass
+
 
 # TESTE DA COR: MOSTRA O QUE O SENSOR VÊ (CENTER PARA SAIR)
 def test_color():
@@ -757,7 +831,7 @@ def more_menu():
         ev3.screen.print("UP: teste cor")
         ev3.screen.print("LEFT: apanhar")
         ev3.screen.print("RIGHT: distancia")
-        ev3.screen.print("DOWN: sair")
+        ev3.screen.print("DOWN: ataque")
         ev3.screen.print("CENTER: voltar")
         btn = wait_for_button()
         if btn == Button.UP:
@@ -767,24 +841,33 @@ def more_menu():
         elif btn == Button.RIGHT:
             test_distance()
         elif btn == Button.DOWN:
-            return True
+            test_attack()
         elif btn == Button.CENTER:
             return False
 
 def menu():
     while True:
         ev3.screen.clear()
-        ev3.screen.print("UP: 5 squares")
-        ev3.screen.print("DOWN: 4x turn")
+        ev3.screen.print("UP: binoculos")
+        ev3.screen.print("DOWN: scan detalhe")
         ev3.screen.print("LEFT: cheiro 360")
         ev3.screen.print("RIGHT: jogo")
         ev3.screen.print("CENTER: mais")
-        btn = wait_for_button()
+        ev3.screen.print("TOQUE: jogo")
+        btn = None
+        while btn is None:                      # ESPERA: BOTÃO DO EV3 OU SENSOR DE TOQUE
+            if touch is not None and touch.pressed():
+                while touch.pressed():
+                    wait(10)
+                btn = Button.RIGHT              # TOQUE = MESMO QUE RIGHT (JOGO)
+            elif ev3.buttons.pressed():
+                btn = wait_for_button()
+            wait(20)
         wait(500)
         if btn == Button.UP:
-            test_one_square()
+            test_peek()
         elif btn == Button.DOWN:
-            test_turns()
+            test_scan_detail()
         elif btn == Button.LEFT:
             test_scan()
         elif btn == Button.RIGHT:
