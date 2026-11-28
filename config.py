@@ -20,7 +20,7 @@ SQUARE_SIZE = 242       # TAMANHO DO QUADRADO (MM)
 STRAIGHT_SPEED = 150    # mm/s
 STRAIGHT_ACCEL = 300    # mm/s²
 TURN_RATE = 40          # º/s
-TURN_ACCEL = 80        # º/s²
+TURN_ACCEL = 80         # º/s²
 
 # =====================================================================
 # GYRO (correção das viragens)
@@ -29,16 +29,17 @@ USE_GYRO = True
 GYRO_PORT = Port.S4
 GYRO_TOLERANCE = 1          # ERRO TOLERADO (º)
 LEFT_TURN_TRIM = -2     # GRAUS A MENOS (VIRA ESQUERDA)
-RIGHT_TURN_TRIM = -2       # GRAUS A MENOS (VIRA DIREITA)
+RIGHT_TURN_TRIM = -2    # GRAUS A MENOS (VIRA DIREITA)
+GYRO_MAX_FIX = 45       # CORREÇÃO MÁXIMA (º): MAIS QUE ISTO = LEITURA ERRADA, NÃO CORRIGE (NUNCA DÁ VOLTAS A MAIS)
 
 # =====================================================================
-# SENSOR DE COR (alinhar linhas pretas + ver peças/bala no chão)
+# SENSOR DE COR (PEÇAS / BALA NO CHÃO)
 # =====================================================================
-COLOR_PORT = Port.S1 
+COLOR_PORT = Port.S1
 USE_COLOR_ITEMS = True      # LÊ O CHÃO EM CADA CASA (PEÇAS / BALA)
-PART_COLOR = Color.GREEN    # CARTOLINA VERMELHA = PEÇA
-BULLET_COLOR = Color.BLUE   # CARTOLINA AZUL = BALA 
-COLOR_SAMPLES = 5           # LEITURAS POR CASA 
+PART_COLOR = Color.GREEN    # CARTOLINA VERDE = PEÇA
+BULLET_COLOR = Color.BLUE   # CARTOLINA AZUL = BALA
+COLOR_SAMPLES = 5           # LEITURAS POR CASA
 COLOR_MIN_VOTES = 3         # A COR TEM DE APARECER EM 3 DAS 5
 COLOR_SAMPLE_MS = 30        # ESPERA ENTRE LEITURAS (MS)
 
@@ -47,15 +48,15 @@ COLOR_SAMPLE_MS = 30        # ESPERA ENTRE LEITURAS (MS)
 # =====================================================================
 USE_ULTRA = True
 ULTRA_PORT = Port.S3
-ULTRA_OFFSET = 92           # CENTRO DO ROBÔ -> FACE DO SENSOR + METADE DO ZOMBIE (MM)
+ULTRA_OFFSET = 114           # CENTRO DO ROBÔ -> FACE DO SENSOR + METADE DO ZOMBIE (MM)
 SCAN_RATE = 30              # VELOCIDADE DA VOLTA (º/s)
 SCAN_POLL_MS = 30           # ESPERA ENTRE LEITURAS NA VOLTA (MS)
 SCAN_MAX_MM = 700           # IGNORA TUDO MAIS LONGE QUE ISTO
 SCAN_WINDOW = 15            # ACEITA ±15º À VOLTA DE CADA UMA DAS 8 DIREÇÕES
-SCAN_TOL = 50               # ACEITA ±70 MM À VOLTA DA DISTÂNCIA ESPERADA DE CADA CASA
+SCAN_TOL = 50               # ACEITA ±50 MM À VOLTA DA DISTÂNCIA ESPERADA DE CADA CASA
 SCAN_MIN_HITS = 6           # LEITURAS NECESSÁRIAS PARA DIZER "HÁ ZOMBIE NESTA CASA"
-SCAN_DEBUG = False           # MOSTRA TODAS AS LEITURAS NO PC (PARA CALIBRAR)
-SCAN_TEST_POS = (3, 3)      # ONDE O TESTE DO CHEIRO (LEFT) FINGE QUE O ROBÔ ESTÁ
+SCAN_DEBUG = False          # MOSTRA TODAS AS LEITURAS NO PC (PARA CALIBRAR)
+SCAN_TEST_POS = (3, 3)      # ONDE OS TESTES (CHEIRO / SCAN / BINÓCULOS) FINGEM QUE O ROBÔ ESTÁ
 
 # =====================================================================
 # NAVALHA
@@ -78,11 +79,9 @@ PICKUP_SPEED = 150          # SOBE DEVAGAR
 PICKUP_RETURN_SPEED = 300   # VELOCIDADE A VOLTAR À POSIÇÃO INICIAL
 
 # =====================================================================
-# TOUCH SENSOR
+# SENSOR DE TOQUE
 # =====================================================================
-TOUCH_PORT = Port.S2        # SENSOR DE TOQUE: CARREGAR = COMEÇA O JOGO
-
-
+TOUCH_PORT = Port.S2        # CARREGAR = COMEÇA O JOGO / ACABA O TURNO DOS ZOMBIES
 
 # =====================================================================
 # GRELHA
@@ -91,7 +90,7 @@ GRID_SIZE = 6
 START_POS = (1, 1)
 START_HEADING = "SOUTH"     # SENTIDO ROBÔ INICIALMENTE
 MAX_STEP = 2                # MÁX CASAS / MOVIMENTO
-TURN_DELAY = 15000          # ESPERA ENTRE TURNOS PARA MEXER OS ZOMBIES (MS)
+TURN_DELAY = 15000          # SÓ SEM SENSOR DE TOQUE: TEMPO PARA MEXER OS ZOMBIES (MS)
 
 # =====================================================================
 # JOGO (O ROBÔ SÓ SABE ISTO NO INÍCIO)

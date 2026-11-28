@@ -1,7 +1,7 @@
 # =====================================================================
 # SURVIVOR-BOT - CÉREBRO (O QUE O ROBÔ SABE DO TABULEIRO)
 # SÓ SABE ONDE ESTÁ E ONDE ESTÁ A MOTA. O RESTO DESCOBRE COM OS SENSORES:
-#   SENSOR DE COR  -> PEÇA (VERMELHO) / BALA (AZUL) NA CASA ONDE ESTÁ
+#   SENSOR DE COR  -> PEÇA (VERDE) / BALA (AZUL) NA CASA ONDE ESTÁ E NAS DO LADO
 #   ULTRASSÓNICO   -> ZOMBIES À VOLTA (VOLTA DE 360º = CHEIRO)
 # =====================================================================
 import math
@@ -15,7 +15,6 @@ class Brain:
     # -----------------------------------------------------------------
     def __init__(self, grid_size=6, bike=(6, 6), num_parts=2, rng=None):
         self.size = grid_size
-        self.rng = rng
 
         # EXPLORAÇÃO: NO INÍCIO SORTEIA SE VARRE O TABULEIRO "POR LINHAS" OU "POR COLUNAS"
         # E DEPOIS MANTÉM (À SORTE A CADA CASA DEIXA BURACOS PARA TRÁS E PERDE MAIS JOGOS)
@@ -231,7 +230,7 @@ class Brain:
     # 2) VIU UMA PEÇA NO CHÃO -> VAI BUSCÁ-LA
     # 3) VIU A BALA -> VAI BUSCÁ-LA
     # 4) EXPLORA A CASA DESCONHECIDA MAIS PERTO (SEM ZOMBIE)
-    # 5) TABULEIRO TODO VISTO: TRAZ PEÇA -> MOTA; SENÃO VAI AO ZOMBIE MAIS PERTO
+    # 5) TABULEIRO TODO VISTO: TRAZ PEÇA -> MOTA; SENÃO VAI AO ZOMBIE ACORDADO MAIS PERTO
     #    (UM ZOMBIE PODE TER APANHADO A PEÇA)
     # -----------------------------------------------------------------
     def next_target(self, pos):

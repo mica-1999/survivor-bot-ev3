@@ -91,8 +91,9 @@ def turn_degrees(angle):
     robot.turn(angle)
     robot.stop()
     wait(300)
+    print("VIRAR: pedido {}  gyro mediu {}".format(angle, gyro.angle()))      # PARA CALIBRAR O AXLE_TRACK
     error = angle - gyro.angle()
-    if abs(error) > config.GYRO_TOLERANCE:
+    if config.GYRO_TOLERANCE < abs(error) <= config.GYRO_MAX_FIX:   # ERRO ENORME = LEITURA ERRADA DO GYRO: IGNORA
         robot.turn(error)
         robot.stop()
 
@@ -121,12 +122,12 @@ def machete_attack():
         ev3.speaker.beep(1000, 30)                                       # BOOM
         machete.run_target(config.MACHETE_SPEED, 0)                      # DESCE (GOLPE)
 
-# ATAQUE NO JOGO: AVANÇA PARA A CASA DO ZOMBIE, VÊ SE ELE TEM PEÇA (CARTOLINA VERMELHA DEBAIXO DELE),
+# ATAQUE NO JOGO: AVANÇA PARA A CASA DO ZOMBIE, VÊ SE ELE TEM PEÇA (CARTOLINA VERDE DEBAIXO DELE),
 # ATACA (NAVALHA OU PISTOLA) E VOLTA AO CENTRO DA CASA. DEVOLVE True SE O ZOMBIE TINHA PEÇA
 def attack_lunge(use_pistol):
     robot.straight(config.ATTACK_LUNGE)
     robot.stop()
-    had_part = floor_object() == "part"     # VERMELHO DEBAIXO DO ZOMBIE = ELE TEM UMA PEÇA
+    had_part = floor_object() == "part"     # VERDE DEBAIXO DO ZOMBIE = ELE TEM UMA PEÇA
     if use_pistol:
         pistol_shot()
     else:
@@ -186,7 +187,7 @@ def read_floor_color():
         return None                 # INSTÁVEL: NÃO CONFIA
     return best[0]
 
-# O QUE ESTÁ NO CHÃO DESTA CASA: "part" (VERMELHO) / "bullet" (AZUL) / None
+# O QUE ESTÁ NO CHÃO DESTA CASA: "part" (VERDE) / "bullet" (AZUL) / None
 def floor_object():
     if not config.USE_COLOR_ITEMS or color is None:
         return None
@@ -197,12 +198,15 @@ def floor_object():
         return "bullet"
     return None
 
-# ÂNGULO PARA A VOLTA DE 360º (PELAS RODAS: NÃO DEPENDE DO GYRO)
+# ÂNGULO PARA A VOLTA DE 360º (GYRO; SEM GYRO USA AS RODAS)
 def spin_reset():
-    robot.reset()
+    if gyro is not None:
+        gyro.reset_angle(0)
+    else:
+        robot.reset()
 
 def spin_angle():
-    return robot.angle()
+    return gyro.angle() if gyro is not None else robot.angle()
 
 # CHEIRO: DÁ UMA VOLTA DE 360º A LER O ULTRASSÓNICO -> [(ÂNGULO, DISTÂNCIA), ...]
 def spin_scan():
@@ -221,8 +225,10 @@ def spin_scan():
         t += config.SCAN_POLL_MS
     robot.stop()
     wait(300)
+    if t >= limit:
+        log("AVISO: a volta do scan demorou demasiado (parou pelo tempo)")
     error = 360 - abs(spin_angle())             # VOLTA À DIREÇÃO EM QUE ESTAVA
-    if config.GYRO_TOLERANCE < abs(error) <= 30:   # SÓ CORRIGE ERROS PEQUENOS (NUNCA OUTRA VOLTA)
+    if config.GYRO_TOLERANCE < abs(error) <= config.GYRO_MAX_FIX:   # SÓ CORRIGE ERROS PEQUENOS (NUNCA OUTRA VOLTA)
         robot.turn(error)
         robot.stop()
     return readings
@@ -569,7 +575,7 @@ def arrive(bot):
     obj = floor_object()
     got = B.see_floor(bot.pos(), obj, stop=True)
     if got == "PECA":
-        log("Apanhou uma PECA em {} -> ALARME LIGADO (retirar cartolina vermelha)".format(bot.pos()))
+        log("Apanhou uma PECA em {} -> ALARME LIGADO (retirar cartolina verde)".format(bot.pos()))
         pickup_animation()
     elif got == "BALA":
         log("Apanhou a BALA em {} (retirar cartolina azul)".format(bot.pos()))
@@ -605,7 +611,7 @@ def sb_attack(bot):
         B.stun(target)
     if had_part:
         B.take_part_from_zombie(target)
-        log("O zombie tinha uma PECA -> recuperou-a, ALARME LIGADO (retirar cartolina vermelha)")
+        log("O zombie tinha uma PECA -> recuperou-a, ALARME LIGADO (retirar cartolina verde)")
         pickup_animation()
     bot.show()
     return True
@@ -618,7 +624,6 @@ def test_demo_route():
     except Exception:
         pass
     B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS, random)
-    B.explore_far = getattr(config, "EXPLORE_TWO", True)     # 2 CASAS POR TURNO (RETO OU L)
     bot = GridBot()
     bot.show()
     arrive(bot)                                 # OLHA PARA A CASA ONDE COMEÇA
@@ -681,16 +686,6 @@ def end_screen(bot):
 # =====================================================================
 # TESTES
 # =====================================================================
-def test_one_square():
-    drive_squares(5)
-
-def test_turns():
-    ev3.screen.clear()
-    for _ in range(4):
-        ev3.screen.print("Virando")
-        turn_right()
-        wait(300)
-
 # TESTE DO ATAQUE: ZOMBIE NA CASA DA FRENTE. INCLINA-SE, VÊ SE TEM PEÇA, ATACA E VOLTA
 def test_attack():
     ev3.screen.clear()
@@ -705,7 +700,7 @@ def test_attack():
     while wait_for_button() != Button.CENTER:
         pass
 
-# TESTE DO CHEIRO: UMA VOLTA DE 360º EM SCAN_TEST_POS (CONFIG). MOSTRA TUDO NO PC
+# TESTE DO CHEIRO: UMA VOLTA DE 360º (FINGE QUE ESTÁ EM SCAN_TEST_POS). MOSTRA TUDO NO PC
 def test_scan():
     global B
     B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
@@ -766,7 +761,6 @@ def test_peek():
     while wait_for_button() != Button.CENTER:
         pass
 
-
 # TESTE DA COR: MOSTRA O QUE O SENSOR VÊ (CENTER PARA SAIR)
 def test_color():
     if color is None:
@@ -824,7 +818,7 @@ def wait_for_button():
             return btn
         wait(20)
 
-# MAIS TESTES (CENTER NO MENU PRINCIPAL). DEVOLVE True PARA SAIR DO PROGRAMA
+# MAIS TESTES (CENTER NO MENU PRINCIPAL). CENTER VOLTA AO MENU PRINCIPAL
 def more_menu():
     while True:
         ev3.screen.clear()
@@ -843,7 +837,7 @@ def more_menu():
         elif btn == Button.DOWN:
             test_attack()
         elif btn == Button.CENTER:
-            return False
+            return
 
 def menu():
     while True:
@@ -873,8 +867,7 @@ def menu():
         elif btn == Button.RIGHT:
             test_demo_route()
         elif btn == Button.CENTER:
-            if more_menu():
-                break
+            more_menu()
         ev3.speaker.beep()
 
 # SEM MOTORES: SÓ MOSTRA QUE O CÓDIGO CHEGOU AO BLOCO
