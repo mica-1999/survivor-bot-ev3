@@ -3,7 +3,7 @@ from pybricks.hubs import EV3Brick
 from pybricks.ev3devices import Motor, GyroSensor, ColorSensor, UltrasonicSensor, TouchSensor
 from pybricks.parameters import Button, Color
 from pybricks.robotics import DriveBase
-from pybricks.tools import wait
+from pybricks.tools import StopWatch, wait
 import config
 import brain                      # O QUE O ROBÔ SABE DO TABULEIRO (SÓ O QUE OS SENSORES DESCOBREM)
 import os, time
@@ -49,7 +49,7 @@ if config.USE_MACHETE:
 
 # SENSOR DE COR
 color = None
-if config.USE_COLOR_ITEMS:
+if config.USE_COLOR_ITEMS or config.USE_GRID_LINES:
     try:
         color = ColorSensor(config.COLOR_PORT)
     except OSError:
@@ -73,10 +73,74 @@ except Exception:
 # =====================================================================
 # MOVIMENTO BÁSICO
 # =====================================================================
-# ANDA N CASAS (SÓ PELA DISTÂNCIA)
-def drive_squares(n=1):
-    robot.straight(n * config.SQUARE_SIZE)
+class PositionInterrupted(Exception):
+    """A orientação ou a posição física precisa de ser confirmada de novo."""
+
+
+def stop_drive():
     robot.stop()
+    left_motor.brake()
+    right_motor.brake()
+
+
+def heading_error(target):
+    return (target - gyro.angle() + 180) % 360 - 180
+
+
+def steering_rate(target):
+    if target is None:
+        return 0
+    return max(-20, min(20, heading_error(target) * 3))
+
+
+def drive_distance(distance, heading, speed):
+    if abs(distance) <= 2:
+        return
+    origin = robot.distance()
+    clock = StopWatch()
+    try:
+        while clock.time() < config.MOVE_TIMEOUT_MS:
+            remaining = distance - (robot.distance() - origin)
+            if abs(remaining) <= 2:
+                return
+            rate = int(min(speed, max(15, 3 * abs(remaining))))
+            robot.drive(rate if remaining > 0 else -rate, steering_rate(heading))
+            wait(config.MOVE_POLL_MS)
+    finally:
+        stop_drive()
+    raise PositionInterrupted("Tempo limite no avanco")
+
+
+def find_grid_line(origin, expected, heading):
+    # Lê a faixa toda e usa o meio entre as duas bordas como referência.
+    edge = 3
+    window = config.GRID_LINE_MARGIN + config.GRID_LINE_MAX_WIDTH / 2 + edge
+    lower, upper = expected - window, expected + window
+    if max(abs(lower), abs(upper)) >= config.SQUARE_SIZE / 2:
+        raise PositionInterrupted("Ver offset do sensor")
+    drive_distance(lower, heading, config.GRID_LINE_SPEED)
+    start = end = None
+    clock = StopWatch()
+    try:
+        while clock.time() < config.MOVE_TIMEOUT_MS:
+            position = robot.distance() - origin
+            if position > upper:
+                return None
+            if color.color() in config.GRID_LINE_COLORS:
+                if start is None:
+                    start = position
+                end = position
+            elif start is not None and position - end >= edge:
+                middle = (start + end) / 2
+                if (config.GRID_LINE_MIN_WIDTH <= end - start <= config.GRID_LINE_MAX_WIDTH
+                        and abs(middle - expected) <= config.GRID_LINE_MARGIN):
+                    return middle
+                start = None
+            robot.drive(config.GRID_LINE_SPEED, steering_rate(heading))
+            wait(config.MOVE_POLL_MS)
+    finally:
+        stop_drive()
+    raise PositionInterrupted("Tempo limite na procura da linha")
 
 # =====================================================================
 # VIRAR
@@ -87,15 +151,36 @@ def turn_degrees(angle):
         robot.turn(angle)
         robot.stop()
         return
-    gyro.reset_angle(0)
+    start = gyro.angle()
     robot.turn(angle)
     robot.stop()
     wait(300)
-    print("VIRAR: pedido {}  gyro mediu {}".format(angle, gyro.angle()))      # PARA CALIBRAR O AXLE_TRACK
-    error = angle - gyro.angle()
+    measured = gyro.angle() - start
+    print("VIRAR: pedido {}  gyro mediu {}".format(angle, measured))
+    error = angle - measured
     if config.GYRO_TOLERANCE < abs(error) <= config.GYRO_MAX_FIX:   # ERRO ENORME = LEITURA ERRADA DO GYRO: IGNORA
         robot.turn(error)
         robot.stop()
+
+def turn_to_heading(target):
+    if abs(heading_error(target)) <= config.GYRO_TOLERANCE:
+        return
+    clock = StopWatch()
+    try:
+        while clock.time() < config.MOVE_TIMEOUT_MS:
+            error = heading_error(target)
+            if abs(error) <= config.GYRO_TOLERANCE:
+                robot.drive(0, 0)
+                wait(config.SCAN_SETTLE_MS)
+                if abs(heading_error(target)) <= config.GYRO_TOLERANCE:
+                    return
+                continue
+            rate = min(config.TURN_RATE, max(10, 2 * abs(error)))
+            robot.drive(0, rate if error > 0 else -rate)
+            wait(config.MOVE_POLL_MS)
+    finally:
+        stop_drive()
+    raise PositionInterrupted("Tempo limite na viragem")
 
 def turn_right():
     turn_degrees(90 - config.RIGHT_TURN_TRIM)
@@ -124,16 +209,15 @@ def machete_attack():
 
 # ATAQUE NO JOGO: AVANÇA PARA A CASA DO ZOMBIE, VÊ SE ELE TEM PEÇA (CARTOLINA VERDE DEBAIXO DELE),
 # ATACA (NAVALHA OU PISTOLA) E VOLTA AO CENTRO DA CASA. DEVOLVE True SE O ZOMBIE TINHA PEÇA
-def attack_lunge(use_pistol):
-    robot.straight(config.ATTACK_LUNGE)
-    robot.stop()
+def attack_lunge(use_pistol, heading=None):
+    origin = robot.distance()
+    drive_distance(config.ATTACK_LUNGE, heading, config.GRID_DRIVE_SPEED)
     had_part = floor_object() == "part"     # VERDE DEBAIXO DO ZOMBIE = ELE TEM UMA PEÇA
     if use_pistol:
         pistol_shot()
     else:
         machete_attack()
-    robot.straight(-config.ATTACK_LUNGE)
-    robot.stop()
+    drive_distance(origin - robot.distance(), heading, config.GRID_DRIVE_SPEED)
     return had_part
 
 # APANHAR PEÇA/BALA: BRAÇO SOBE DEVAGAR E VOLTA + SONS (DIFERENTE DO ATAQUE)
@@ -195,42 +279,63 @@ def floor_object():
     if c == config.PART_COLOR:
         return "part"
     if c == config.BULLET_COLOR:
-        return "bullet"
+        confirmation = read_floor_color()
+        if confirmation == c:
+            return "bullet"
+        log("Azul descartado: segunda leitura {}".format(color_name(confirmation)))
     return None
 
-# ÂNGULO PARA A VOLTA DE 360º (GYRO; SEM GYRO USA AS RODAS)
-def spin_reset():
-    if gyro is not None:
-        gyro.reset_angle(0)
-    else:
-        robot.reset()
-
+# O CHEIRO USA UM ZERO LOCAL SEM APAGAR A REFERÊNCIA DO TABULEIRO.
 def spin_angle():
     return gyro.angle() if gyro is not None else robot.angle()
 
-# CHEIRO: DÁ UMA VOLTA DE 360º A LER O ULTRASSÓNICO -> [(ÂNGULO, DISTÂNCIA), ...]
+class ScanInterrupted(Exception):
+    """A orientação do robô pode ter mudado sem completar o cheiro."""
+
+
+# CHEIRO: 4 VIRAGENS DE 90º A LER O ULTRASSÓNICO -> [(ÂNGULO, DISTÂNCIA), ...]
 def spin_scan():
     readings = []
     if ultra is None:
         return readings
-    spin_reset()
-    limit = int(360 * 1000 / config.SCAN_RATE * 1.5)    # TEMPO MÁXIMO (MS): 1,5x O NORMAL
-    t = 0
-    while abs(spin_angle()) < 360 and t < limit:
-        robot.drive(0, config.SCAN_RATE)
-        d = ultra.distance()
-        if d < config.SCAN_MAX_MM:
-            readings.append((abs(spin_angle()), d))
-        wait(config.SCAN_POLL_MS)
-        t += config.SCAN_POLL_MS
-    robot.stop()
-    wait(300)
-    if t >= limit:
-        log("AVISO: a volta do scan demorou demasiado (parou pelo tempo)")
-    error = 360 - abs(spin_angle())             # VOLTA À DIREÇÃO EM QUE ESTAVA
-    if config.GYRO_TOLERANCE < abs(error) <= config.GYRO_MAX_FIX:   # SÓ CORRIGE ERROS PEQUENOS (NUNCA OUTRA VOLTA)
-        robot.turn(error)
-        robot.stop()
+
+    turn_limit = int(90 * 1000 / config.SCAN_RATE * 2) + config.SCAN_SETTLE_MS + 1000
+    clock = StopWatch()
+    try:
+        start_angle = spin_angle()
+        # Os alvos partilham o mesmo zero para não acumular desvios entre viragens.
+        for target in (90, 180, 270, 360):
+            clock.reset()
+            while clock.time() < turn_limit:
+                remaining = target - abs(spin_angle() - start_angle)
+                if abs(remaining) <= config.GYRO_TOLERANCE:
+                    robot.drive(0, 0)
+                    wait(config.SCAN_SETTLE_MS)
+                    settled_angle = spin_angle() - start_angle
+                    if abs(target - abs(settled_angle)) <= config.GYRO_TOLERANCE:
+                        if config.SCAN_DEBUG:
+                            source = "GIRO" if gyro is not None else "RODAS"
+                            print("CHEIRO {}: alvo {} graus, medido {} graus".format(
+                                source, target, settled_angle))
+                        break
+                    continue
+                if remaining < -config.GYRO_MAX_FIX:
+                    raise ScanInterrupted("Angulo fora do limite")
+
+                # Abranda perto do alvo. Se passar dele, corrige neste quarto de volta.
+                rate = min(config.SCAN_RATE, max(10, abs(remaining) * 2))
+                robot.drive(0, rate if remaining > 0 else -rate)
+                if remaining > 0:
+                    distance = ultra.distance()
+                    if distance < config.SCAN_MAX_MM:
+                        readings.append((abs(spin_angle() - start_angle), distance))
+                wait(config.SCAN_POLL_MS)
+            else:
+                raise ScanInterrupted("Tempo limite na viragem")
+    except OSError:
+        raise ScanInterrupted("Erro de hardware")
+    finally:
+        stop_drive()
     return readings
 
 HEADING_DEG = {"NORTH": 0, "EAST": 90, "SOUTH": 180, "WEST": 270}
@@ -247,7 +352,7 @@ def front_blocked():
         wait(20)
     return hits >= 2
 
-# RECONHECIMENTO DO TURNO: VOLTA DE 360º E ATUALIZA OS ZOMBIES NO CÉREBRO
+# RECONHECIMENTO DO TURNO: CHEIRO E ATUALIZAÇÃO DOS ZOMBIES NO CÉREBRO
 def scan_zombies(bot):
     if ultra is None:
         log("SEM ULTRASSONICO: nao sabe onde estao os zombies")
@@ -285,19 +390,18 @@ def peek_around(bot):
             B.zombies.add(sq)
             log("Zombie em frente em {}: nao espreitou".format(sq))
             continue
-        obj = lean_read()
+        obj = lean_read(bot.target_angle(d))
         B.see_floor(sq, obj, stop=False)
         if obj is not None:
             log("Binoculos: {} em {}".format("PECA" if obj == "part" else "BALA", sq))
     bot.show()
 
 # INCLINA-SE PARA A CASA DA FRENTE, LÊ A COR E VOLTA
-def lean_read():
-    robot.straight(config.ATTACK_LUNGE)
-    robot.stop()
+def lean_read(heading):
+    origin = robot.distance()
+    drive_distance(config.ATTACK_LUNGE, heading, config.GRID_DRIVE_SPEED)
     obj = floor_object()
-    robot.straight(-config.ATTACK_LUNGE)
-    robot.stop()
+    drive_distance(origin - robot.distance(), heading, config.GRID_DRIVE_SPEED)
     return obj
 
 # =====================================================================
@@ -310,6 +414,7 @@ class GridBot:
     def __init__(self, pos=config.START_POS, heading=config.START_HEADING):
         self.row, self.col = pos
         self.heading = heading
+        self.gyro_reference = None
 
     # POSIÇÃO ATUAL
     def pos(self):
@@ -354,14 +459,16 @@ class GridBot:
             moves.reverse()                 # EIXO QUE FALTA MAIS PRIMEIRO
         for d, dist in moves:
             n = self.free_steps(d, min(config.MAX_STEP, dist))
-            if n > 0:
-                return self.step(d, n)
+            if n > 0 and self.step(d, n):
+                return True
         # ALVO NA MESMA LINHA/COLUNA MAS ZOMBIE NO MEIO: DÁ 1 PASSO PARA O LADO (CONTORNA)
         if B is not None and abs(dr) + abs(dc) >= 2 and (row, col) not in B.zombies:
             side = ["NORTH", "SOUTH"] if dr == 0 else ["EAST", "WEST"] if dc == 0 else []
             for d in side:
-                if self.inside(self.row + DELTA[d][0], self.col + DELTA[d][1]) and self.free_steps(d, 1) == 1:
-                    return self.step(d, 1)
+                dr_side, dc_side = DELTA[d]
+                if (self.inside(self.row + dr_side, self.col + dc_side)
+                        and self.free_steps(d, 1) == 1 and self.step(d, 1)):
+                    return True
         return False                        # BLOQUEADO (OU JÁ AO LADO DO ZOMBIE ALVO)
 
     # VERIFICA SE A CASA ESTÁ DENTRO DA GRELHA (1 = DENTRO, 0 = FORA).
@@ -420,8 +527,49 @@ class GridBot:
             if B.alarm:
                 ev3.screen.draw_text(X0 + size + 6, 90, "ALARM")      # ALARME LIGADO
 
+    def set_heading_reference(self):
+        if gyro is not None:
+            self.gyro_reference = gyro.angle() - HEADING_DEG[self.heading]
+
+    def target_angle(self, direction):
+        if self.gyro_reference is None:
+            return None
+        return self.gyro_reference + HEADING_DEG[direction]
+
+    def recenter(self):
+        original = self.heading
+        if not config.USE_GRID_LINES:
+            self.face(original)
+            return
+        if color is None:
+            raise PositionInterrupted("Sensor S1 indisponivel")
+
+        expected = config.SQUARE_SIZE / 2 - config.COLOR_SENSOR_OFFSET
+        start = HEADINGS.index(original)
+        for axis in (start, start + 1):
+            direction = HEADINGS[axis % 4]
+            dr, dc = DELTA[direction]
+            if not self.inside(self.row + dr, self.col + dc):
+                direction = HEADINGS[(axis + 2) % 4]
+            self.face(direction)
+            heading = self.target_angle(direction)
+            origin = robot.distance()
+            line = find_grid_line(origin, expected, heading)
+            correction = line - expected if line is not None else 0
+            drive_distance(origin + correction - robot.distance(), heading, config.GRID_LINE_SPEED)
+            if line is None:
+                log("Sem linha {}: posicao pelas rodas".format(direction))
+            elif abs(correction) > 2:
+                log("Alinhou {}: {:+.0f} mm".format(direction, correction))
+        self.face(original)
+
     # VIRA PARA UMA DIREÇÃO (PELO CAMINHO MAIS CURTO)
     def face(self, target):
+        heading = self.target_angle(target)
+        if heading is not None:
+            turn_to_heading(heading)
+            self.heading = target
+            return
         cur = HEADINGS.index(self.heading)
         tgt = HEADINGS.index(target)
         diff = (tgt - cur) % 4      # Nº DE VIRAGENS À DIREITA (0 = JÁ ESTÁ VIRADO)
@@ -443,17 +591,18 @@ class GridBot:
         if not self.inside(self.row + dr * n, self.col + dc * n):
             ev3.speaker.beep(200, 300)      # FORA DA GRELHA: BEEP GRAVE
             return False
-        self.face(direction)
         for i in range(n):
+            self.face(direction)
             ahead = (self.row + dr, self.col + dc)
             if B is not None and front_blocked():
                 B.zombies.add(ahead)        # ZOMBIE MESMO EM FRENTE: PÁRA AQUI
                 log("Zombie em frente em {}: parou".format(ahead))
                 self.show()
                 return i > 0
-            drive_squares(1)
+            drive_distance(config.SQUARE_SIZE, self.target_angle(direction), config.GRID_DRIVE_SPEED)
             self.row += dr
             self.col += dc
+            self.face(direction)
             if i < n - 1 and B is not None:
                 obj = floor_object()        # CASA DO MEIO: SÓ OLHA
                 B.see_floor(self.pos(), obj, stop=False)
@@ -474,7 +623,7 @@ class GridBot:
         if B is not None and (corner in B.blocked() or end in B.blocked()):
             return False                    # ZOMBIE NO CAMINHO
         if not self.step(first_dir, 1):
-            return True                     # ZOMBIE EM FRENTE: NÃO SE MEXEU (MAS GASTOU O TURNO)
+            return False                    # A outra ordem ainda pode estar livre.
         if B is not None:
             obj = floor_object()            # ESQUINA DO L: SÓ OLHA
             B.see_floor(self.pos(), obj, stop=False)
@@ -546,14 +695,15 @@ def log(msg):
 # =====================================================================
 # JOGO
 # =====================================================================
-# TURNO DOS ZOMBIES: MEXER OS BLOCOS E CARREGAR NO TOQUE PARA CONTINUAR. DOWN = SB APANHADO
-# (SEM SENSOR DE TOQUE: ESPERA TURN_DELAY)
-def pause(bot):
+# A CONFIRMAÇÃO DO TABULEIRO SÓ ACONTECE AO INICIAR O JOGO.
+def wait_for_start(bot):
     print_board(bot)
-    print("  >>> MEXAM OS ZOMBIES{}. TOQUE = continuar, DOWN = SB apanhado.".format(
-          " (ALARME: vao atras do SB)" if B.alarm else ""))
-    ev3.screen.draw_text(126, 108, "ZOMB")
-    ev3.speaker.beep(500, 100)                  # BEEP: PODEM MEXER OS ZOMBIES
+    if touch is not None:
+        print("  >>> Preparem o tabuleiro. TOQUE = iniciar, DOWN = cancelar.")
+        ev3.screen.draw_text(126, 108, "TOQUE")
+    else:
+        print("  >>> Preparem o tabuleiro. Inicio automatico, DOWN = cancelar.")
+    ev3.speaker.beep(500, 100)
     waited = 0
     while True:
         if Button.DOWN in ev3.buttons.pressed():
@@ -565,15 +715,19 @@ def pause(bot):
                 wait(10)
             ev3.speaker.beep(800, 100)          # BEEP: ROBÔ CONTINUA
             return True
-        if touch is None and waited >= config.TURN_DELAY:
+        if touch is None and waited >= config.START_DELAY:
             return True
         wait(50)
         waited += 50
 
 # CHEGOU A UMA CASA (FIM DO MOVIMENTO): LÊ O CHÃO, APANHA, ENTREGA NA MOTA
 def arrive(bot):
+    pos = bot.pos()
+    remembered = pos in B.parts_seen or B.bullet_seen == pos
     obj = floor_object()
-    got = B.see_floor(bot.pos(), obj, stop=True)
+    if obj is None and remembered:
+        log("Objeto em {} deixou de ser confirmado".format(pos))
+    got = B.see_floor(pos, obj, stop=True)
     if got == "PECA":
         log("Apanhou uma PECA em {} -> ALARME LIGADO (retirar cartolina verde)".format(bot.pos()))
         pickup_animation()
@@ -603,11 +757,11 @@ def sb_attack(bot):
 
     if B.has_bullet:
         log("PISTOLA no zombie em {} (retirar o bloco)".format(target))
-        had_part = attack_lunge(True)
+        had_part = attack_lunge(True, bot.target_angle(bot.heading))
         B.kill(target)
     else:
         log("NAVALHA no zombie em {} (fica 2 turnos parado)".format(target))
-        had_part = attack_lunge(False)
+        had_part = attack_lunge(False, bot.target_angle(bot.heading))
         B.stun(target)
     if had_part:
         B.take_part_from_zombie(target)
@@ -626,16 +780,36 @@ def test_demo_route():
     B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS, random)
     bot = GridBot()
     bot.show()
-    arrive(bot)                                 # OLHA PARA A CASA ONDE COMEÇA
-    if not pause(bot):                          # TEMPO PARA PREPARAR O TABULEIRO
+    if not wait_for_start(bot):
         B.lost = True
+        end_screen(bot)
+        return
+    try:
+        bot.set_heading_reference()
+        play_turns(bot)
+    except (PositionInterrupted, OSError) as error:
+        print("ALINHAMENTO INTERROMPIDO em {}: {}".format(bot.pos(), error))
+        ev3.screen.clear()
+        ev3.screen.print("Ver alinhamento")
+        ev3.screen.print(str(error))
+        ev3.screen.print("Casa {}".format(bot.pos()))
+        ev3.screen.print("CENTER: sair")
+        while wait_for_button() != Button.CENTER:
+            pass
+        return
+    end_screen(bot)
+
+
+def play_turns(bot):
+    bot.recenter()
+    arrive(bot)
     max_turns = config.GAME_MAX_TURNS
 
     while not B.lost and B.turn < max_turns:
         print()
         print("-" * 15 + " VEZ DO ROBO (turno {}) ".format(B.turn + 1) + "-" * 15)
         # 1) MOVIMENTO (0, 1 OU 2 CASAS, RETO OU L). USA A VOLTA DE 360º DO TURNO ANTERIOR:
-        #    OS ZOMBIES JÁ SE MEXERAM, POR ISSO EVITA AS CASAS À VOLTA DE ONDE ESTAVAM
+        #    OS ZOMBIES PODEM TER MUDADO DE CASA DESDE A ÚLTIMA LEITURA
         B.scan_stale = True
         before = bot.pos()
         target = B.next_target(bot.pos())
@@ -644,6 +818,7 @@ def test_demo_route():
             if bot.pos() != before else "Objetivo {}: ficou parado".format(target))
 
         # 2) O QUE HÁ NESTA CASA? (SENSOR DE COR)
+        bot.recenter()
         arrive(bot)
         if B.won:
             break
@@ -660,13 +835,12 @@ def test_demo_route():
         # 5) ATAQUE: ZOMBIE AO LADO?
         sb_attack(bot)
 
-        # 6) TURNO DOS ZOMBIES (VOCÊS MEXEM OS BLOCOS)
+        # 6) AVANÇA AUTOMATICAMENTE PARA O PRÓXIMO TURNO
+        B.end_turn()
         bot.show()
-        if not pause(bot):
+        print_board(bot)
+        if Button.DOWN in ev3.buttons.pressed():
             B.lost = True
-        B.end_turn()                    # FIM DO TURNO: DESCONTA O ATORDOAMENTO
-
-    end_screen(bot)
 
 # ECRÃ DO FIM DO JOGO (CENTER PARA VOLTAR AO MENU)
 def end_screen(bot):
@@ -700,7 +874,7 @@ def test_attack():
     while wait_for_button() != Button.CENTER:
         pass
 
-# TESTE DO CHEIRO: UMA VOLTA DE 360º (FINGE QUE ESTÁ EM SCAN_TEST_POS). MOSTRA TUDO NO PC
+# TESTE DO CHEIRO: 4 VIRAGENS DE 90º A PARTIR DE SCAN_TEST_POS. MOSTRA TUDO NO PC
 def test_scan():
     global B
     B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
@@ -844,7 +1018,7 @@ def menu():
         ev3.screen.clear()
         ev3.screen.print("UP: binoculos")
         ev3.screen.print("DOWN: scan detalhe")
-        ev3.screen.print("LEFT: cheiro 360")
+        ev3.screen.print("LEFT: cheiro 4x90")
         ev3.screen.print("RIGHT: jogo")
         ev3.screen.print("CENTER: mais")
         ev3.screen.print("TOQUE: jogo")
@@ -858,16 +1032,26 @@ def menu():
                 btn = wait_for_button()
             wait(20)
         wait(500)
-        if btn == Button.UP:
-            test_peek()
-        elif btn == Button.DOWN:
-            test_scan_detail()
-        elif btn == Button.LEFT:
-            test_scan()
-        elif btn == Button.RIGHT:
-            test_demo_route()
-        elif btn == Button.CENTER:
-            more_menu()
+        try:
+            if btn == Button.UP:
+                test_peek()
+            elif btn == Button.DOWN:
+                test_scan_detail()
+            elif btn == Button.LEFT:
+                test_scan()
+            elif btn == Button.RIGHT:
+                test_demo_route()
+            elif btn == Button.CENTER:
+                more_menu()
+        except ScanInterrupted as error:
+            log("Cheiro interrompido: {}".format(error))
+            ev3.screen.clear()
+            ev3.screen.print("Cheiro interrompido")
+            ev3.screen.print(str(error))
+            ev3.screen.print("Reposicionar robo")
+            ev3.screen.print("CENTER: voltar")
+            while wait_for_button() != Button.CENTER:
+                pass
         ev3.speaker.beep()
 
 # SEM MOTORES: SÓ MOSTRA QUE O CÓDIGO CHEGOU AO BLOCO

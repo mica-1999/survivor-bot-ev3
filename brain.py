@@ -76,9 +76,13 @@ class Brain:
     # -----------------------------------------------------------------
     def see_floor(self, pos, obj, stop):
         self.visited.add(pos)
+        if stop:
+            # Uma leitura no destino confirma ou corrige o que foi visto de passagem.
+            self.parts_seen.discard(pos)
+            if self.bullet_seen == pos:
+                self.bullet_seen = None
         if obj == "part":
             if stop:
-                self.parts_seen.discard(pos)
                 self.sb_parts += 1
                 self.alarm = True               # PEGOU NUMA PEÇA -> ALARME
                 return "PECA"

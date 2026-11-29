@@ -19,7 +19,7 @@ SQUARE_SIZE = 242       # TAMANHO DO QUADRADO (MM)
 # =====================================================================
 STRAIGHT_SPEED = 150    # mm/s
 STRAIGHT_ACCEL = 300    # mm/s²
-TURN_RATE = 40          # º/s
+TURN_RATE = 65          # º/s
 TURN_ACCEL = 80         # º/s²
 
 # =====================================================================
@@ -44,13 +44,28 @@ COLOR_MIN_VOTES = 3         # A COR TEM DE APARECER EM 3 DAS 5
 COLOR_SAMPLE_MS = 30        # ESPERA ENTRE LEITURAS (MS)
 
 # =====================================================================
-# ULTRASSÓNICO (CHEIRO: VOLTA DE 360º À PROCURA DE ZOMBIES)
+# ALINHAMENTO NO TABULEIRO
+# =====================================================================
+USE_GRID_LINES = False      # O MODO CONTÍNUO USA O GIRO E AS RODAS
+GRID_LINE_COLORS = (Color.BLACK, Color.RED)
+COLOR_SENSOR_OFFSET = 95    # MM DO EIXO DAS RODAS AO SENSOR, PARA A FRENTE
+GRID_LINE_MARGIN = 35       # DESVIO MÁXIMO DO CENTRO ESPERADO DA LINHA (MM)
+GRID_LINE_MIN_WIDTH = 4     # LARGURA MÍNIMA DA LINHA (MM)
+GRID_LINE_MAX_WIDTH = 32    # LARGURA MÁXIMA DA LINHA (MM)
+GRID_LINE_SPEED = 30        # VELOCIDADE DA PROCURA DA LINHA (MM/S)
+GRID_DRIVE_SPEED = 120      # VELOCIDADE DE AVANÇO NO TABULEIRO (MM/S)
+MOVE_POLL_MS = 20
+MOVE_TIMEOUT_MS = 9000
+
+# =====================================================================
+# ULTRASSÓNICO (CHEIRO: 4 VIRAGENS DE 90º À PROCURA DE ZOMBIES)
 # =====================================================================
 USE_ULTRA = True
 ULTRA_PORT = Port.S3
 ULTRA_OFFSET = 114           # CENTRO DO ROBÔ -> FACE DO SENSOR + METADE DO ZOMBIE (MM)
-SCAN_RATE = 30              # VELOCIDADE DA VOLTA (º/s)
-SCAN_POLL_MS = 30           # ESPERA ENTRE LEITURAS NA VOLTA (MS)
+SCAN_RATE = 45              # VELOCIDADE MÁXIMA DA VIRAGEM (º/s)
+SCAN_POLL_MS = 15           # ESPERA ENTRE LEITURAS NA VIRAGEM (MS)
+SCAN_SETTLE_MS = 300        # PAUSA EM CADA ALVO PARA CONFIRMAR O ÂNGULO (MS)
 SCAN_MAX_MM = 700           # IGNORA TUDO MAIS LONGE QUE ISTO
 SCAN_WINDOW = 15            # ACEITA ±15º À VOLTA DE CADA UMA DAS 8 DIREÇÕES
 SCAN_TOL = 50               # ACEITA ±50 MM À VOLTA DA DISTÂNCIA ESPERADA DE CADA CASA
@@ -90,7 +105,7 @@ GRID_SIZE = 6
 START_POS = (1, 1)
 START_HEADING = "SOUTH"     # SENTIDO ROBÔ INICIALMENTE
 MAX_STEP = 2                # MÁX CASAS / MOVIMENTO
-TURN_DELAY = 15000          # SÓ SEM SENSOR DE TOQUE: TEMPO PARA MEXER OS ZOMBIES (MS)
+START_DELAY = 15000         # TEMPO DE PREPARAÇÃO INICIAL SEM SENSOR DE TOQUE (MS)
 
 # =====================================================================
 # JOGO (O ROBÔ SÓ SABE ISTO NO INÍCIO)
