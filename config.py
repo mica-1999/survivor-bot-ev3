@@ -112,4 +112,5 @@ START_DELAY = 15000         # TEMPO DE PREPARAÇÃO INICIAL SEM SENSOR DE TOQUE 
 # =====================================================================
 BIKE_POS = (6, 6)
 NUM_PARTS = 2                       # Nº PEÇAS PARA CONSERTAR A MOTA
+ALWAYS_PICK_UP_PARTS = True         # False permite adiar a recolha se os dois zombies puderem chegar à casa.
 GAME_MAX_TURNS = 60                 # LIMITE DE TURNOS DA DEMO

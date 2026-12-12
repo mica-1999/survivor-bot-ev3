@@ -809,6 +809,8 @@ def arrive(bot):
         log("Apanhou uma PECA em {} -> ALARME LIGADO (retirar cartolina verde)".format(bot.pos()))
         pickup_animation()
         wait_card(bot, "VERDE")
+    elif got == "PECA_IGNORADA":
+        log("Deixou a PECA em {} para evitar ligar o alarme (manter cartolina verde)".format(pos))
     elif got == "BALA":
         log("Apanhou a BALA em {} (retirar cartolina azul)".format(bot.pos()))
         pickup_animation()
@@ -856,7 +858,8 @@ def test_demo_route():
         random.seed(int(time.time()))           # EXPLORAÇÃO DIFERENTE A CADA JOGO
     except Exception:
         pass
-    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS, random)
+    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS, random,
+                    always_pick_up_parts=config.ALWAYS_PICK_UP_PARTS)
     bot = GridBot()
     bot.show()
     if not wait_for_start(bot):

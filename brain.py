@@ -13,7 +13,7 @@ class Brain:
     # -----------------------------------------------------------------
     # INÍCIO: NÃO SABE NADA ALÉM DA SUA CASA E DA MOTA
     # -----------------------------------------------------------------
-    def __init__(self, grid_size=6, bike=(6, 6), num_parts=2, rng=None):
+    def __init__(self, grid_size=6, bike=(6, 6), num_parts=2, rng=None, always_pick_up_parts=True):
         self.size = grid_size
 
         # EXPLORAÇÃO: NO INÍCIO SORTEIA SE VARRE O TABULEIRO "POR LINHAS" OU "POR COLUNAS"
@@ -23,13 +23,15 @@ class Brain:
         self.scan_stale = False         # True = A INFO DOS ZOMBIES É DO TURNO ANTERIOR
         self.bike = bike
         self.num_parts = num_parts
+        self.always_pick_up_parts = always_pick_up_parts
 
         # MAPA QUE ELE VAI CONSTRUINDO
         self.visited = set()            # CASAS ONDE O SENSOR DE COR JÁ OLHOU
-        self.parts_seen = set()         # PEÇAS VISTAS SEM PARAR -> PRIORIDADE: VOLTA PARA AS APANHAR
+        self.parts_seen = set()         # PEÇAS VISTAS QUE FICARAM NO CHÃO
         self.bullet_seen = None         # BALA VISTA SEM PARAR -> VOLTA PARA A APANHAR (DEPOIS DAS PEÇAS)
         self.zombies = set()            # ZOMBIES DA ÚLTIMA VOLTA DE 360º (+ ATORDOADOS)
         self.stunned = {}               # CASA -> TURNOS QUE AINDA FICA ATORDOADO
+        self.just_recovered = set()     # ZOMBIES QUE COMPLETARAM OS DOIS TURNOS NA ÚLTIMA VEZ DOS ZOMBIES
         self.smell = (0, 0)             # CHEIRO DO ENUNCIADO: (ZOMBIES A 1 CASA, A 2 CASAS) -> SÓ PARA MOSTRAR NO OUTPUT
 
         # INVENTÁRIO E ESTADO
@@ -72,7 +74,7 @@ class Brain:
     # SENSOR DE COR: O QUE ESTÁ NO CHÃO DESTA CASA
     # obj = "part" / "bullet" / None ; stop = True SE O MOVIMENTO ACABOU AQUI
     # SÓ APANHA NA CASA ONDE PÁRA (NA CASA DO MEIO SÓ FICA A SABER)
-    # DEVOLVE "PECA" / "BALA" SE APANHOU ALGUMA COISA
+    # DEVOLVE "PECA" / "BALA" SE APANHOU ALGO, OU "PECA_IGNORADA" SE A DEIXOU NO CHÃO
     # -----------------------------------------------------------------
     def see_floor(self, pos, obj, stop):
         self.visited.add(pos)
@@ -82,12 +84,12 @@ class Brain:
             if self.bullet_seen == pos:
                 self.bullet_seen = None
         if obj == "part":
-            if stop:
+            if stop and self.should_pick_up_part(pos):
                 self.sb_parts += 1
                 self.alarm = True               # PEGOU NUMA PEÇA -> ALARME
                 return "PECA"
             self.parts_seen.add(pos)
-            return None
+            return "PECA_IGNORADA" if stop else None
         if obj == "bullet":
             if stop and not self.has_bullet:
                 self.has_bullet = True
@@ -96,6 +98,15 @@ class Brain:
             if not self.has_bullet:
                 self.bullet_seen = pos
             return None
+
+    def should_pick_up_part(self, pos):
+        if self.always_pick_up_parts or self.alarm or pos == self.bike:
+            return True
+        # Com o alarme desligado, evita atrair dois zombies de uma vez.
+        # Se a leitura é do turno anterior, cada um já pode ter avançado uma casa.
+        reach = 2 if self.scan_stale else 1
+        threats = sum(1 for z in self.zombies if z not in self.stunned and self.dist(pos, z) <= reach)
+        return threats < 2
 
     # NA MOTA COM PEÇAS: ENTREGA -> DESLIGA O ALARME. DEVOLVE QUANTAS ENTREGOU
     def at_bike(self, pos):
@@ -173,12 +184,14 @@ class Brain:
     # ATAQUES
     # -----------------------------------------------------------------
 
-    # ZOMBIES AO LADO QUE VALE A PENA ATACAR (ATORDOADOS JÁ NÃO SE MEXEM)
+    # COM A NAVALHA, DÁ PRIORIDADE AO ZOMBIE AO LADO QUE ACABOU DE ACORDAR.
     def attack_targets(self, pos):
         out = []
         for z in self.zombies:
             if self.dist(z, pos) == 1 and self.stunned.get(z, 0) == 0:
                 out.append(z)
+        if not self.has_bullet:
+            out.sort(key=lambda z: z not in self.just_recovered)
         return out
 
     # NAVALHA: ATORDOADO 2 TURNOS (SE JÁ ESTAVA, VOLTA A 2)
@@ -189,6 +202,7 @@ class Brain:
     def kill(self, z):
         self.has_bullet = False
         self.zombies.discard(z)
+        self.just_recovered.discard(z)
         self.stunned.pop(z, None)       # SE ESTAVA ATORDOADO, SAI TAMBÉM
 
     # O ZOMBIE ATACADO TINHA UMA PEÇA -> PASSA PARA O SB (ALARME LIGA)
@@ -200,10 +214,12 @@ class Brain:
     # FIM DO TURNO (DEPOIS DOS ZOMBIES): DESCONTA O ATORDOAMENTO
     def end_turn(self):
         self.turn += 1
+        self.just_recovered.clear()
         for z in list(self.stunned.keys()):
             self.stunned[z] -= 1
             if self.stunned[z] <= 0:
                 del self.stunned[z]
+                self.just_recovered.add(z)
 
     # EXPLORAR 2 CASAS NUM TURNO (RETO OU L), SEM ZOMBIES NO CAMINHO
     # best = O CAMINHO TAMBÉM PASSA POR CASA NOVA (DESCOBRE 2) | ok = SÓ O DESTINO É NOVO (DESCOBRE 1)
@@ -240,7 +256,7 @@ class Brain:
     def next_target(self, pos):
         if self.sb_parts > 0 and self.sb_parts + self.bike_parts >= self.num_parts:
             return self.bike
-        parts = [p for p in self.parts_seen if p not in self.stunned]   # ZOMBIE ATORDOADO EM CIMA: JÁ O ATACOU
+        parts = [p for p in self.parts_seen if p not in self.stunned and self.should_pick_up_part(p)]
         if parts:
             return self.closest(pos, parts)
         if self.bullet_seen is not None and not self.has_bullet and self.bullet_seen not in self.zombies:
