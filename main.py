@@ -313,10 +313,6 @@ def spin_scan():
                     wait(config.SCAN_SETTLE_MS)
                     settled_angle = spin_angle() - start_angle
                     if abs(target - abs(settled_angle)) <= config.GYRO_TOLERANCE:
-                        if config.SCAN_DEBUG:
-                            source = "GIRO" if gyro is not None else "RODAS"
-                            print("CHEIRO {}: alvo {} graus, medido {} graus".format(
-                                source, target, settled_angle))
                         break
                     continue
                 if remaining < -config.GYRO_MAX_FIX:
@@ -364,9 +360,6 @@ def scan_zombies(bot):
                                 config.SQUARE_SIZE, config.ULTRA_OFFSET, config.SCAN_WINDOW,
                                 config.SCAN_TOL, config.SCAN_MIN_HITS)
     B.set_scan(bot.pos(), found)
-    if config.SCAN_DEBUG:
-        print("SCAN em {}: {} leituras -> {}".format(bot.pos(), len(readings),
-              ["{}:{}".format(int(a), int(d)) for a, d in readings]))
     log("CHEIRO: {} zombie(s) a 1 casa, {} a 2 casas".format(B.smell[0], B.smell[1]))
     for z in B.zombies:
         log("Zombie em {}".format(z))
@@ -851,8 +844,8 @@ def sb_attack(bot):
     bot.show()
     return True
 
-# DEMO: JOGO COMPLETO. O ROBÔ NÃO SABE ONDE ESTÃO AS PEÇAS, A BALA NEM OS ZOMBIES
-def test_demo_route():
+# JOGO COMPLETO. O ROBÔ NÃO SABE ONDE ESTÃO AS PEÇAS, A BALA NEM OS ZOMBIES
+def play_game():
     global B
     try:
         random.seed(int(time.time()))           # EXPLORAÇÃO DIFERENTE A CADA JOGO
@@ -975,129 +968,7 @@ def end_screen(bot):
         pass
 
 # =====================================================================
-# TESTES
-# =====================================================================
-# TESTE DO ATAQUE: ZOMBIE NA CASA DA FRENTE. INCLINA-SE, VÊ SE TEM PEÇA, ATACA E VOLTA
-def test_attack():
-    ev3.screen.clear()
-    ev3.screen.print("Ataque...")
-    had_part = attack_lunge(False)              # False = NAVALHA (True = PISTOLA)
-    print("TESTE ATAQUE: zombie {}".format("TINHA PECA (verde)" if had_part else "sem peca"))
-    if had_part:
-        pickup_animation()
-    ev3.screen.clear()
-    ev3.screen.print("Tinha peca!" if had_part else "Sem peca")
-    ev3.screen.print("CENTER: sair")
-    while wait_for_button() != Button.CENTER:
-        pass
-
-# TESTE DO CHEIRO: 4 VIRAGENS DE 90º A PARTIR DE SCAN_TEST_POS. MOSTRA TUDO NO PC
-def test_scan():
-    global B
-    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
-    bot = GridBot(pos=getattr(config, "SCAN_TEST_POS", config.START_POS))   # FINGE QUE ESTÁ NO MEIO
-    if ultra is None:
-        ev3.screen.clear()
-        ev3.screen.print("SEM ULTRASSONICO")
-        ev3.screen.print("ver porta no config")
-        wait(2000)
-        return
-    scan_zombies(bot)
-    bot.show()
-    print_board(bot, "TESTE CHEIRO")
-    while wait_for_button() != Button.CENTER:
-        pass
-
-# TESTE DO SCAN AO DETALHE: VOLTA DE 360º E MOSTRA NO PC QUE LEITURAS CAÍRAM EM QUE CASA (VOTOS)
-def test_scan_detail():
-    global B
-    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
-    bot = GridBot(pos=getattr(config, "SCAN_TEST_POS", config.START_POS))
-    if ultra is None:
-        ev3.screen.clear()
-        ev3.screen.print("SEM ULTRASSONICO")
-        wait(2000)
-        return
-    ev3.screen.clear()
-    ev3.screen.print("A fazer scan...")
-    readings = spin_scan()
-    heading = HEADING_DEG[bot.heading]
-    votes = {}
-    print()
-    print("===== SCAN AO DETALHE em {} ({} leituras) =====".format(bot.pos(), len(readings)))
-    for a, d in readings:
-        sq = B.zombies_from_scan(bot.pos(), heading, [(a, d)], config.SQUARE_SIZE,
-                                 config.ULTRA_OFFSET, config.SCAN_WINDOW, config.SCAN_TOL, 1)
-        if sq:
-            sq = list(sq)[0]
-            votes[sq] = votes.get(sq, 0) + 1
-            print("  ang {:4d}  centro {:4d}mm -> casa {}".format(int((heading + a) % 360), int(d + config.ULTRA_OFFSET), sq))
-    print("----- VOTOS (precisa de {}) -----".format(config.SCAN_MIN_HITS))
-    for sq in sorted(votes):
-        print("  {}: {} votos {}".format(sq, votes[sq], "-> ZOMBIE" if votes[sq] >= config.SCAN_MIN_HITS else ""))
-    found = set(sq for sq in votes if votes[sq] >= config.SCAN_MIN_HITS)
-    B.set_scan(bot.pos(), found)
-    bot.show()
-    print_board(bot, "SCAN AO DETALHE")
-    while wait_for_button() != Button.CENTER:
-        pass
-
-# TESTE DOS BINÓCULOS: ESPREITA AS 4 CASAS AO LADO DE SCAN_TEST_POS (SEM VOLTA DE 360º)
-def test_peek():
-    global B
-    B = brain.Brain(config.GRID_SIZE, config.BIKE_POS, config.NUM_PARTS)
-    bot = GridBot(pos=getattr(config, "SCAN_TEST_POS", config.START_POS))   # FINGE QUE ESTÁ NO MEIO
-    peek_around(bot)
-    print_board(bot, "TESTE BINOCULOS")
-    while wait_for_button() != Button.CENTER:
-        pass
-
-# TESTE DA COR: MOSTRA O QUE O SENSOR VÊ (CENTER PARA SAIR)
-def test_color():
-    if color is None:
-        ev3.screen.clear()
-        ev3.screen.print("SEM SENSOR DE COR")
-        wait(2000)
-        return
-    last = None
-    while Button.CENTER not in ev3.buttons.pressed():
-        c = read_floor_color()
-        obj = "part" if c == config.PART_COLOR else "bullet" if c == config.BULLET_COLOR else None
-        ev3.screen.clear()
-        ev3.screen.print("Cor: " + color_name(c))
-        ev3.screen.print("Reflexao: {}".format(color.reflection()))
-        ev3.screen.print({"part": "PECA", "bullet": "BALA"}.get(obj, "nada"))
-        ev3.screen.print("CENTER: sair")
-        if color_name(c) != last:
-            print("COR: {} -> {}".format(color_name(c), {"part": "PECA", "bullet": "BALA"}.get(obj, "nada")))
-            last = color_name(c)
-        wait(150)
-    while ev3.buttons.pressed():
-        wait(10)
-
-# TESTE DO ULTRASSÓNICO PARADO: MOSTRA A DISTÂNCIA AO VIVO (CENTER PARA SAIR)
-def test_distance():
-    if ultra is None:
-        ev3.screen.clear()
-        ev3.screen.print("SEM ULTRASSONICO")
-        ev3.screen.print("ver porta no config")
-        wait(2000)
-        return
-    while Button.CENTER not in ev3.buttons.pressed():
-        d = ultra.distance()
-        real = d + config.ULTRA_OFFSET
-        ev3.screen.clear()
-        ev3.screen.print("Sensor: {} mm".format(d))
-        ev3.screen.print("Centro: {} mm".format(real))
-        ev3.screen.print("= {:.1f} casas".format(real / config.SQUARE_SIZE))
-        ev3.screen.print("CENTER: sair")
-        print("ULTRA: sensor={}mm  centro={}mm  ({:.1f} casas)".format(d, real, real / config.SQUARE_SIZE))
-        wait(300)
-    while ev3.buttons.pressed():
-        wait(10)
-
-# =====================================================================
-# MENU (BOTÕES DO EV3)
+# BOTÕES / ARRANQUE DO JOGO
 # =====================================================================
 def wait_for_button():
     while True:
@@ -1109,36 +980,13 @@ def wait_for_button():
             return btn
         wait(20)
 
-# MAIS TESTES (CENTER NO MENU PRINCIPAL). CENTER VOLTA AO MENU PRINCIPAL
-def more_menu():
+# ECRÃ INICIAL: TOQUE (OU RIGHT) = NOVO JOGO, CENTER = SAIR
+def start_menu():
     while True:
         ev3.screen.clear()
-        ev3.screen.print("UP: teste cor")
-        ev3.screen.print("LEFT: apanhar")
-        ev3.screen.print("RIGHT: distancia")
-        ev3.screen.print("DOWN: ataque")
-        ev3.screen.print("CENTER: voltar")
-        btn = wait_for_button()
-        if btn == Button.UP:
-            test_color()
-        elif btn == Button.LEFT:
-            pickup_animation()
-        elif btn == Button.RIGHT:
-            test_distance()
-        elif btn == Button.DOWN:
-            test_attack()
-        elif btn == Button.CENTER:
-            return
-
-def menu():
-    while True:
-        ev3.screen.clear()
-        ev3.screen.print("UP: binoculos")
-        ev3.screen.print("DOWN: scan detalhe")
-        ev3.screen.print("LEFT: cheiro 4x90")
-        ev3.screen.print("RIGHT: jogo")
-        ev3.screen.print("CENTER: mais")
-        ev3.screen.print("TOQUE: jogo")
+        ev3.screen.print("SURVIVOR-BOT")
+        ev3.screen.print("TOQUE/RIGHT: jogar")
+        ev3.screen.print("CENTER: sair")
         btn = None
         while btn is None:                      # ESPERA: BOTÃO DO EV3 OU SENSOR DE TOQUE
             if touch is not None and touch.pressed():
@@ -1148,18 +996,13 @@ def menu():
             elif ev3.buttons.pressed():
                 btn = wait_for_button()
             wait(20)
+        if btn == Button.CENTER:
+            return
+        if btn != Button.RIGHT:
+            continue
         wait(500)
         try:
-            if btn == Button.UP:
-                test_peek()
-            elif btn == Button.DOWN:
-                test_scan_detail()
-            elif btn == Button.LEFT:
-                test_scan()
-            elif btn == Button.RIGHT:
-                test_demo_route()
-            elif btn == Button.CENTER:
-                more_menu()
+            play_game()
         except ScanInterrupted as error:
             log("Cheiro interrompido: {}".format(error))
             ev3.screen.clear()
@@ -1187,6 +1030,6 @@ def no_hardware_screen():
 # =====================================================================
 if __name__ == "__main__":
     if HARDWARE_OK:
-        menu()
+        start_menu()
     else:
         no_hardware_screen()
