@@ -720,6 +720,83 @@ def wait_for_start(bot):
         wait(50)
         waited += 50
 
+# TURNO DOS ZOMBIES: BEEP GRAVE = PODEM MEXER OS ZOMBIES. TOQUE = CONTINUAR, DOWN = SB APANHADO
+# (SEM SENSOR DE TOQUE: ESPERA START_DELAY)
+def zombie_turn(bot):
+    print_board(bot)
+    print("  >>> MEXAM OS ZOMBIES{}. TOQUE = continuar, DOWN = SB apanhado.".format(
+          " (ALARME: vao atras do SB)" if B.alarm else ""))
+    ev3.screen.draw_text(126, 108, "ZOMB")
+    ev3.speaker.beep(500, 100)                  # BEEP GRAVE: PODEM MEXER OS ZOMBIES
+    waited = 0
+    while True:
+        if Button.DOWN in ev3.buttons.pressed():
+            while ev3.buttons.pressed():
+                wait(10)
+            return False
+        if touch is not None and touch.pressed():
+            while touch.pressed():
+                wait(10)
+            bot.set_heading_reference()         # SE O ENDIREITARAM À MÃO, ESTA PASSA A SER A DIREÇÃO CERTA
+            ev3.speaker.beep(800, 100)          # BEEP AGUDO: ROBÔ CONTINUA
+            return True
+        if touch is None and waited >= config.START_DELAY:
+            return True
+        wait(50)
+        waited += 50
+
+# ALGO CORREU MAL (VIRAGEM/CHEIRO): MOSTRA ONDE O ROBÔ ACHA QUE ESTÁ E ESPERA QUE O AJUSTEM À MÃO
+# TOQUE (OU CENTER) = CONTINUAR. A DIREÇÃO ATUAL PASSA A SER A REFERÊNCIA
+def wait_adjust(bot, error):
+    log("INTERROMPIDO: {} -> ajustar robo em {} virado {}".format(error, bot.pos(), bot.heading))
+    print_board(bot)
+    print("  >>> AJUSTEM O ROBO: casa {}, virado {}. TOQUE (ou CENTER) = continuar.".format(
+          bot.pos(), bot.heading))
+    ev3.speaker.beep(300, 300)
+    ev3.speaker.beep(300, 300)
+    ev3.screen.clear()
+    ev3.screen.print("AJUSTAR ROBO")
+    ev3.screen.print(str(error))
+    ev3.screen.print("Casa {}".format(bot.pos()))
+    ev3.screen.print("Virado {}".format(bot.heading))
+    ev3.screen.print("TOQUE: continuar")
+    while True:
+        if touch is not None and touch.pressed():
+            while touch.pressed():
+                wait(10)
+            break
+        if Button.CENTER in ev3.buttons.pressed():
+            while ev3.buttons.pressed():
+                wait(10)
+            break
+        wait(50)
+    bot.set_heading_reference()
+    ev3.speaker.beep(800, 100)
+    bot.show()
+
+# APANHOU ALGO: ESPERA QUE TIREM A CARTOLINA DE BAIXO DO ROBÔ (ATRAPALHA A VIRAGEM DO CHEIRO)
+# TOQUE (OU CENTER) = CONTINUAR. A DIREÇÃO ATUAL PASSA A SER A REFERÊNCIA (PODEM ENDIREITÁ-LO)
+def wait_card(bot, cor):
+    print("  >>> TIREM A CARTOLINA {} DE BAIXO DO ROBO. TOQUE (ou CENTER) = continuar.".format(cor))
+    ev3.speaker.beep(500, 150)
+    ev3.screen.clear()
+    ev3.screen.print("TIRA A CARTOLINA")
+    ev3.screen.print(cor)
+    ev3.screen.print("TOQUE: continuar")
+    while True:
+        if touch is not None and touch.pressed():
+            while touch.pressed():
+                wait(10)
+            break
+        if Button.CENTER in ev3.buttons.pressed():
+            while ev3.buttons.pressed():
+                wait(10)
+            break
+        wait(50)
+    bot.set_heading_reference()
+    ev3.speaker.beep(800, 100)
+    bot.show()
+
 # CHEGOU A UMA CASA (FIM DO MOVIMENTO): LÊ O CHÃO, APANHA, ENTREGA NA MOTA
 def arrive(bot):
     pos = bot.pos()
@@ -731,9 +808,11 @@ def arrive(bot):
     if got == "PECA":
         log("Apanhou uma PECA em {} -> ALARME LIGADO (retirar cartolina verde)".format(bot.pos()))
         pickup_animation()
+        wait_card(bot, "VERDE")
     elif got == "BALA":
         log("Apanhou a BALA em {} (retirar cartolina azul)".format(bot.pos()))
         pickup_animation()
+        wait_card(bot, "AZUL")
     delivered = B.at_bike(bot.pos())
     if delivered:
         log("Entregou {} peca(s) na MOTA ({}/{}) -> alarme desligado".format(
@@ -800,6 +879,31 @@ def test_demo_route():
     end_screen(bot)
 
 
+# FUGA: SE HÁ UM ZOMBIE ACORDADO AO LADO, VAI PARA UMA CASA AO LADO ONDE NENHUM ZOMBIE ACORDADO
+# CONSEGUE CHEGAR NO TURNO DELES (A MAIS DE 1 CASA DE TODOS). SE NÃO HOUVER, FICA
+def flee(bot):
+    pos = bot.pos()
+    awake = [z for z in B.zombies if z not in B.stunned]
+    if not any(B.dist(z, pos) == 1 for z in awake):
+        return False
+    best = None
+    for d in HEADINGS:
+        sq = (pos[0] + DELTA[d][0], pos[1] + DELTA[d][1])
+        if not bot.inside(*sq) or sq in B.zombies:
+            continue
+        if any(B.dist(z, sq) <= 1 for z in awake):
+            continue                            # UM ZOMBIE ACORDADO CHEGAVA LÁ
+        if best is None or B.dist(sq, B.bike) < B.dist(best[1], B.bike):
+            best = (d, sq)                      # EMPATE: A MAIS PERTO DA MOTA
+    if best is None:
+        log("Zombie acordado ao lado mas sem casa segura para fugir")
+        return False
+    if bot.step(best[0], 1):
+        log("FUGIU de {} para {} (zombie acordado ao lado)".format(pos, bot.pos()))
+        arrive(bot)
+        return True
+    return False
+
 def play_turns(bot):
     bot.recenter()
     arrive(bot)
@@ -810,37 +914,47 @@ def play_turns(bot):
         print("-" * 15 + " VEZ DO ROBO (turno {}) ".format(B.turn + 1) + "-" * 15)
         # 1) MOVIMENTO (0, 1 OU 2 CASAS, RETO OU L). USA A VOLTA DE 360º DO TURNO ANTERIOR:
         #    OS ZOMBIES PODEM TER MUDADO DE CASA DESDE A ÚLTIMA LEITURA
-        B.scan_stale = True
-        before = bot.pos()
-        target = B.next_target(bot.pos())
-        bot.step_toward(target[0], target[1])
-        log("Objetivo {}: moveu-se {} -> {}".format(target, before, bot.pos())
-            if bot.pos() != before else "Objetivo {}: ficou parado".format(target))
+        # SE ALGO CORRER MAL NA VEZ DO ROBÔ (VIRAGEM/CHEIRO): NÃO ACABA O JOGO, ESPERA QUE O AJUSTEM À MÃO
+        try:
+            B.scan_stale = True
+            before = bot.pos()
+            target = B.next_target(bot.pos())
+            bot.step_toward(target[0], target[1])
+            log("Objetivo {}: moveu-se {} -> {}".format(target, before, bot.pos())
+                if bot.pos() != before else "Objetivo {}: ficou parado".format(target))
 
-        # 2) O QUE HÁ NESTA CASA? (SENSOR DE COR)
-        bot.recenter()
-        arrive(bot)
-        if B.won:
-            break
+            # 2) O QUE HÁ NESTA CASA? (SENSOR DE COR)
+            bot.recenter()
+            arrive(bot)
+            if B.won:
+                break
 
-        # 3) RECONHECIMENTO NA CASA NOVA: VOLTA DE 360º (ONDE ESTÃO OS ZOMBIES AGORA?)
-        scan_zombies(bot)
-        B.scan_stale = False
+            # 3) RECONHECIMENTO NA CASA NOVA: VOLTA DE 360º (ONDE ESTÃO OS ZOMBIES AGORA?)
+            scan_zombies(bot)
+            B.scan_stale = False
+            bot.show()
+
+            # 4) RECONHECIMENTO (BINÓCULOS): PEÇAS/BALA NAS CASAS AO LADO
+            if config.USE_PEEK:
+                peek_around(bot)
+
+            # 5) ATAQUE: ZOMBIE AO LADO?
+            sb_attack(bot)
+
+            # 6) AINDA NÃO SE MEXEU E CONTINUA COM UM ZOMBIE ACORDADO AO LADO: FOGE 1 CASA
+            #    (PERMITIDO: É O ÚNICO MOVIMENTO DO TURNO, NÃO É DIVIDIDO)
+            if bot.pos() == before:
+                flee(bot)
+                if B.won:
+                    break
+        except (PositionInterrupted, ScanInterrupted) as error:
+            wait_adjust(bot, error)
+
+        # 7) TURNO DOS ZOMBIES (VOCÊS MEXEM OS BLOCOS E CARREGAM NO TOQUE)
         bot.show()
-
-        # 4) RECONHECIMENTO (BINÓCULOS): PEÇAS/BALA NAS CASAS AO LADO
-        if config.USE_PEEK:
-            peek_around(bot)
-
-        # 5) ATAQUE: ZOMBIE AO LADO?
-        sb_attack(bot)
-
-        # 6) AVANÇA AUTOMATICAMENTE PARA O PRÓXIMO TURNO
-        B.end_turn()
-        bot.show()
-        print_board(bot)
-        if Button.DOWN in ev3.buttons.pressed():
+        if not zombie_turn(bot):
             B.lost = True
+        B.end_turn()                    # FIM DO TURNO: DESCONTA O ATORDOAMENTO
 
 # ECRÃ DO FIM DO JOGO (CENTER PARA VOLTAR AO MENU)
 def end_screen(bot):
