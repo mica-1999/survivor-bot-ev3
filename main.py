@@ -76,7 +76,6 @@ except Exception:
 class PositionInterrupted(Exception):
     """A orientação ou a posição física precisa de ser confirmada de novo."""
 
-
 def stop_drive():
     robot.stop()
     left_motor.brake()
@@ -85,7 +84,6 @@ def stop_drive():
 
 def heading_error(target):
     return (target - gyro.angle() + 180) % 360 - 180
-
 
 def steering_rate(target):
     if target is None:
@@ -352,8 +350,7 @@ def front_blocked():
 def scan_zombies(bot):
     if ultra is None:
         log("SEM ULTRASSONICO: nao sabe onde estao os zombies")
-        B.set_scan(bot.pos(), set())
-        return
+        return                                  # SEM CHEIRO NÃO ELIMINA HIPÓTESES
     ev3.screen.draw_text(126, 108, "SCAN")
     readings = spin_scan()
     found = B.zombies_from_scan(bot.pos(), HEADING_DEG[bot.heading], readings,
@@ -380,7 +377,7 @@ def peek_around(bot):
             continue
         bot.face(d)
         if front_blocked():                     # ZOMBIE QUE A VOLTA NÃO VIU: NÃO SE INCLINA
-            B.zombies.add(sq)
+            B.note_zombie(sq)
             log("Zombie em frente em {}: nao espreitou".format(sq))
             continue
         obj = lean_read(bot.target_angle(d))
@@ -412,57 +409,6 @@ class GridBot:
     # POSIÇÃO ATUAL
     def pos(self):
         return (self.row, self.col)
-
-    # QUANTAS CASAS PODE ANDAR NUMA DIREÇÃO SEM ENTRAR NA CASA DE UM ZOMBIE (QUE ELE CONHEÇA)
-    def free_steps(self, direction, n):
-        dr, dc = DELTA[direction]
-        for i in range(1, n + 1):
-            if B is not None and (self.row + dr * i, self.col + dc * i) in B.blocked():
-                return i - 1                # PÁRA ANTES DO ZOMBIE
-        return n
-
-    # UM MOVIMENTO (1 TURNO) EM DIREÇÃO A UMA CASA (ATÉ MAX_STEP CASAS)
-    # VAI PELO EIXO QUE FALTA MAIS -> CAMINHO EM "ESCADA" PELO MEIO DA GRELHA
-    # ZOMBIE NO CAMINHO: ANDA MENOS OU TENTA O OUTRO EIXO; SE NÃO DER, FICA PARADO
-    def step_toward(self, row, col):
-        dr, dc = row - self.row, col - self.col
-        if dr == 0 and dc == 0:
-            return False                    # JÁ ESTÁ LÁ
-        # ALVO NA DIAGONAL (1 + 1): MOVIMENTO EM L NUM SÓ TURNO
-        if abs(dr) == 1 and abs(dc) == 1:
-            vert = "SOUTH" if dr > 0 else "NORTH"
-            horiz = "EAST" if dc > 0 else "WEST"
-            orders = [(vert, horiz), (horiz, vert)]
-            if random.randint(0, 1):
-                orders.reverse()            # EMPATE: À SORTE
-            # PREFERE A ESQUINA QUE AINDA NÃO VIU (MESMO MOVIMENTO, VÊ MAIS UMA CASA NOVA)
-            if B is not None:
-                first_corner = (self.row + DELTA[orders[0][0]][0], self.col + DELTA[orders[0][0]][1])
-                if first_corner in B.visited:
-                    orders.reverse()
-            for first, second in orders:
-                if self.l_move(first, second):
-                    return True
-        moves = []
-        if dr != 0:
-            moves.append(("SOUTH" if dr > 0 else "NORTH", abs(dr)))
-        if dc != 0:
-            moves.append(("EAST" if dc > 0 else "WEST", abs(dc)))
-        if abs(dc) > abs(dr):
-            moves.reverse()                 # EIXO QUE FALTA MAIS PRIMEIRO
-        for d, dist in moves:
-            n = self.free_steps(d, min(config.MAX_STEP, dist))
-            if n > 0 and self.step(d, n):
-                return True
-        # ALVO NA MESMA LINHA/COLUNA MAS ZOMBIE NO MEIO: DÁ 1 PASSO PARA O LADO (CONTORNA)
-        if B is not None and abs(dr) + abs(dc) >= 2 and (row, col) not in B.zombies:
-            side = ["NORTH", "SOUTH"] if dr == 0 else ["EAST", "WEST"] if dc == 0 else []
-            for d in side:
-                dr_side, dc_side = DELTA[d]
-                if (self.inside(self.row + dr_side, self.col + dc_side)
-                        and self.free_steps(d, 1) == 1 and self.step(d, 1)):
-                    return True
-        return False                        # BLOQUEADO (OU JÁ AO LADO DO ZOMBIE ALVO)
 
     # VERIFICA SE A CASA ESTÁ DENTRO DA GRELHA (1 = DENTRO, 0 = FORA).
     def inside(self, row, col):
@@ -500,7 +446,7 @@ class GridBot:
             if B.bullet_seen is not None:
                 x, y = center(*B.bullet_seen)
                 ev3.screen.draw_text(x - 4, y - 7, "B")
-            for z in B.zombies:
+            for z in B.blocked():
                 x, y = center(*z)
                 ev3.screen.draw_text(x - 4, y - 7, "z" if z in B.stunned else "Z")
 
@@ -588,7 +534,7 @@ class GridBot:
             self.face(direction)
             ahead = (self.row + dr, self.col + dc)
             if B is not None and front_blocked():
-                B.zombies.add(ahead)        # ZOMBIE MESMO EM FRENTE: PÁRA AQUI
+                B.note_zombie(ahead)        # ZOMBIE MESMO EM FRENTE: PÁRA AQUI
                 log("Zombie em frente em {}: parou".format(ahead))
                 self.show()
                 return i > 0
@@ -628,7 +574,7 @@ class GridBot:
 # =====================================================================
 # MOSTRA NO PC O QUE O ROBÔ SABE (OUTPUT DO VS CODE, VIA BLUETOOTH)
 # R = ROBÔ, ? = AINDA NÃO VISTA, (VAZIO) = VISTA SEM NADA, P = PEÇA VISTA, B = BALA VISTA,
-# Z/z = ZOMBIE DETETADO (NORMAL/ATORDOADO), M = MOTA
+# Z/z = ZOMBIE DETETADO OU CERTO (NORMAL/ATORDOADO), ~ = PODE HAVER UM ZOMBIE, M = MOTA
 # =====================================================================
 events = []         # MENSAGENS DO TURNO (MOSTRADAS NO PRÓXIMO TABULEIRO)
 
@@ -650,7 +596,9 @@ def print_board(bot, title=""):
                 ch = "P"
             if pos == B.bullet_seen:
                 ch = "B"
-            if pos in B.zombies:
+            if B.p_here(pos) > 0:
+                ch = "~"                    # PODE HAVER UM ZOMBIE AQUI (CRENÇA)
+            if pos in B.blocked():
                 ch = "z" if pos in B.stunned else "Z"
             if pos == bot.pos():
                 ch = "R"
@@ -875,31 +823,16 @@ def play_game():
     end_screen(bot)
 
 
-# FUGA: SE HÁ UM ZOMBIE ACORDADO AO LADO, VAI PARA UMA CASA AO LADO ONDE NENHUM ZOMBIE ACORDADO
-# CONSEGUE CHEGAR NO TURNO DELES (A MAIS DE 1 CASA DE TODOS). SE NÃO HOUVER, FICA
-def flee(bot):
-    pos = bot.pos()
-    awake = [z for z in B.zombies if z not in B.stunned]
-    if not any(B.dist(z, pos) == 1 for z in awake):
-        return False
-    best = None
-    for d in HEADINGS:
-        sq = (pos[0] + DELTA[d][0], pos[1] + DELTA[d][1])
-        if not bot.inside(*sq) or sq in B.zombies:
-            continue
-        if any(B.dist(z, sq) <= 1 for z in awake):
-            continue                            # UM ZOMBIE ACORDADO CHEGAVA LÁ
-        if best is None or B.dist(sq, B.bike) < B.dist(best[1], B.bike):
-            best = (d, sq)                      # EMPATE: A MAIS PERTO DA MOTA
-    if best is None:
-        log("Zombie acordado ao lado mas sem casa segura para fugir")
-        return False
-    if bot.step(best[0], 1):
-        log("FUGIU de {} para {} (zombie acordado ao lado)".format(pos, bot.pos()))
-        arrive(bot)
-        return True
-    return False
+# EXECUTA O MOVIMENTO ESCOLHIDO PELO CÉREBRO: ("stay"), ("line", DIREÇÃO, N) OU ("L", DIR1, DIR2)
+def do_move(bot, move):
+    kind = move[0]
+    if kind == "line":
+        return bot.step(move[1], move[2])
+    if kind == "L":
+        return bot.l_move(move[1], move[2])
+    return False                                # FICA
 
+# CICLO DO AGENTE EM CADA TURNO: PERCEBER -> DECIDIR -> AGIR
 def play_turns(bot):
     bot.recenter()
     arrive(bot)
@@ -908,41 +841,36 @@ def play_turns(bot):
     while not B.lost and B.turn < max_turns:
         print()
         print("-" * 15 + " VEZ DO ROBO (turno {}) ".format(B.turn + 1) + "-" * 15)
-        # 1) MOVIMENTO (0, 1 OU 2 CASAS, RETO OU L). USA A VOLTA DE 360º DO TURNO ANTERIOR:
-        #    OS ZOMBIES PODEM TER MUDADO DE CASA DESDE A ÚLTIMA LEITURA
         # SE ALGO CORRER MAL NA VEZ DO ROBÔ (VIRAGEM/CHEIRO): NÃO ACABA O JOGO, ESPERA QUE O AJUSTEM À MÃO
         try:
-            B.scan_stale = True
-            before = bot.pos()
-            target = B.next_target(bot.pos())
-            bot.step_toward(target[0], target[1])
-            log("Objetivo {}: moveu-se {} -> {}".format(target, before, bot.pos())
-                if bot.pos() != before else "Objetivo {}: ficou parado".format(target))
+            # 1) PERCEBER: CHEIRO (VOLTA DE 360º) -> ONDE ESTÃO OS ZOMBIES AGORA (ATUALIZA AS CRENÇAS)
+            scan_zombies(bot)
+            bot.show()
 
-            # 2) O QUE HÁ NESTA CASA? (SENSOR DE COR)
+            # 2) PERCEBER: BINÓCULOS -> PEÇAS/BALA NAS CASAS AO LADO
+            if config.USE_PEEK:
+                peek_around(bot)
+
+            # 3) ATACAR JÁ SE HÁ UM ZOMBIE AO LADO
+            attacked = sb_attack(bot)
+
+            # 4) DECIDIR: O CÉREBRO ESCOLHE O MOVIMENTO COM MAIOR UTILIDADE
+            before = bot.pos()
+            move = B.next_move(bot.pos(), can_attack=not attacked)
+            log("Decisao: " + B.reason)
+
+            # 5) AGIR: MOVER (0, 1 OU 2 CASAS, RETO OU L) E VER O QUE HÁ NO CHÃO
+            do_move(bot, move)
+            log("Moveu-se {} -> {}".format(before, bot.pos()) if bot.pos() != before
+                else "Ficou em {}".format(bot.pos()))
             bot.recenter()
             arrive(bot)
             if B.won:
                 break
 
-            # 3) RECONHECIMENTO NA CASA NOVA: VOLTA DE 360º (ONDE ESTÃO OS ZOMBIES AGORA?)
-            scan_zombies(bot)
-            B.scan_stale = False
-            bot.show()
-
-            # 4) RECONHECIMENTO (BINÓCULOS): PEÇAS/BALA NAS CASAS AO LADO
-            if config.USE_PEEK:
-                peek_around(bot)
-
-            # 5) ATAQUE: ZOMBIE AO LADO?
-            sb_attack(bot)
-
-            # 6) AINDA NÃO SE MEXEU E CONTINUA COM UM ZOMBIE ACORDADO AO LADO: FOGE 1 CASA
-            #    (PERMITIDO: É O ÚNICO MOVIMENTO DO TURNO, NÃO É DIVIDIDO)
-            if bot.pos() == before:
-                flee(bot)
-                if B.won:
-                    break
+            # 6) SE AINDA NÃO ATACOU: ATACA O ZOMBIE AO LADO DA CASA NOVA
+            if not attacked:
+                sb_attack(bot)
         except (PositionInterrupted, ScanInterrupted) as error:
             wait_adjust(bot, error)
 
@@ -950,7 +878,7 @@ def play_turns(bot):
         bot.show()
         if not zombie_turn(bot):
             B.lost = True
-        B.end_turn()                    # FIM DO TURNO: DESCONTA O ATORDOAMENTO
+        B.end_turn(bot.pos())           # OS ZOMBIES MEXERAM-SE: ATUALIZA CRENÇAS E ATORDOAMENTO
 
 # ECRÃ DO FIM DO JOGO (CENTER PARA VOLTAR AO MENU)
 def end_screen(bot):
