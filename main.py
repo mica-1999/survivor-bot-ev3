@@ -828,6 +828,7 @@ def sb_attack(bot):
     if not targets:
         return False
     target = targets[0]
+    renewing = target in B.stunned
 
     # VIRA-SE PARA O ZOMBIE
     d = (target[0] - bot.row, target[1] - bot.col)
@@ -841,10 +842,13 @@ def sb_attack(bot):
         had_part = attack_lunge(True, bot.target_angle(bot.heading))
         B.kill(target)
     else:
-        log("NAVALHA no zombie em {} (fica 2 turnos parado)".format(target))
+        if renewing:
+            log("NAVALHA em {}: renovou o atordoamento para 2 turnos".format(target))
+        else:
+            log("NAVALHA no zombie em {} (fica 2 turnos parado)".format(target))
         had_part = attack_lunge(False, bot.target_angle(bot.heading))
         B.stun(target)
-    if had_part:
+    if had_part and not renewing:            # A PEÇA JÁ FOI VERIFICADA NO PRIMEIRO GOLPE
         B.take_part_from_zombie(target)
         log("O zombie tinha uma PECA -> recuperou-a, ALARME LIGADO (retirar cartolina verde)")
         pickup_animation()
@@ -941,15 +945,18 @@ def play_turns(bot):
             if config.USE_PEEK:
                 peek_around(bot)
 
-            # 5) ATAQUE: ZOMBIE AO LADO?
-            sb_attack(bot)
+            # 5) SE O ZOMBIE ACABOU DE ACORDAR, TENTA SAIR DO CICLO DE ATAQUES.
+            # SE JÁ ANDOU OU NÃO HÁ SAÍDA SEGURA, AINDA SE PODE DEFENDER.
+            escaped = bot.pos() == before and B.should_evade_recovered(before) and flee(bot)
+            if not escaped:
+                sb_attack(bot)
 
             # 6) AINDA NÃO SE MEXEU E CONTINUA COM UM ZOMBIE ACORDADO AO LADO: FOGE 1 CASA
             #    (PERMITIDO: É O ÚNICO MOVIMENTO DO TURNO, NÃO É DIVIDIDO)
             if bot.pos() == before:
                 flee(bot)
-                if B.won:
-                    break
+            if B.won:
+                break
         except (PositionInterrupted, ScanInterrupted) as error:
             wait_adjust(bot, error)
 

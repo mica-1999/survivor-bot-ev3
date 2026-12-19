@@ -31,6 +31,7 @@ class Brain:
         self.bullet_seen = None         # BALA VISTA SEM PARAR -> VOLTA PARA A APANHAR (DEPOIS DAS PEÇAS)
         self.zombies = set()            # ZOMBIES DA ÚLTIMA VOLTA DE 360º (+ ATORDOADOS)
         self.stunned = {}               # CASA -> TURNOS QUE AINDA FICA ATORDOADO
+        self.renewed_stuns = set()      # ATORDOAMENTOS JÁ PROLONGADOS UMA VEZ
         self.just_recovered = set()     # ZOMBIES QUE COMPLETARAM OS DOIS TURNOS NA ÚLTIMA VEZ DOS ZOMBIES
         self.smell = (0, 0)             # CHEIRO DO ENUNCIADO: (ZOMBIES A 1 CASA, A 2 CASAS) -> SÓ PARA MOSTRAR NO OUTPUT
 
@@ -184,24 +185,39 @@ class Brain:
     # ATAQUES
     # -----------------------------------------------------------------
 
-    # COM A NAVALHA, DÁ PRIORIDADE AO ZOMBIE AO LADO QUE ACABOU DE ACORDAR.
+    # SE AINDA PUDER FUGIR, EVITA PRENDER O MESMO ZOMBIE NA CASA QUE QUER OCUPAR.
+    def should_evade_recovered(self, pos):
+        return not self.has_bullet and any(
+            z in self.zombies and self.dist(z, pos) == 1 for z in self.just_recovered)
+
     def attack_targets(self, pos):
-        out = []
-        for z in self.zombies:
-            if self.dist(z, pos) == 1 and self.stunned.get(z, 0) == 0:
-                out.append(z)
-        if not self.has_bullet:
-            out.sort(key=lambda z: z not in self.just_recovered)
-        return out
+        awake = [z for z in self.zombies if z not in self.stunned]
+        targets = [z for z in awake if self.dist(z, pos) == 1]
+        if self.has_bullet:
+            return targets
+        if targets:
+            targets.sort(key=lambda z: z not in self.just_recovered)
+            return targets
+
+        # RENOVA SÓ SE OUTRO ZOMBIE PUDER CHEGAR AO LADO NO PRÓXIMO TURNO.
+        # DEIXA O ZOMBIE DA MOTA ACORDAR PARA PODER SAIR DE LÁ.
+        if not any(self.dist(z, pos) == 2 for z in awake):
+            return []
+        return [z for z, turns in self.stunned.items()
+                if turns == 1 and self.dist(z, pos) == 1
+                and z != self.bike and z not in self.renewed_stuns]
 
     # NAVALHA: ATORDOADO 2 TURNOS (SE JÁ ESTAVA, VOLTA A 2)
     def stun(self, z):
+        if z in self.stunned:
+            self.renewed_stuns.add(z)
         self.stunned[z] = 2
 
     # PISTOLA: MATA (GASTA A BALA)
     def kill(self, z):
         self.has_bullet = False
         self.zombies.discard(z)
+        self.renewed_stuns.discard(z)
         self.just_recovered.discard(z)
         self.stunned.pop(z, None)       # SE ESTAVA ATORDOADO, SAI TAMBÉM
 
@@ -219,6 +235,7 @@ class Brain:
             self.stunned[z] -= 1
             if self.stunned[z] <= 0:
                 del self.stunned[z]
+                self.renewed_stuns.discard(z)
                 self.just_recovered.add(z)
 
     # EXPLORAR 2 CASAS NUM TURNO (RETO OU L), SEM ZOMBIES NO CAMINHO
